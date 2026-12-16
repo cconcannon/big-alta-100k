@@ -1,0 +1,23 @@
+{
+  "name": "big-alta-100k-flythrough",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "3D fly-through of the Big Alta 100K course",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "serve": "node tools/serve.mjs",
+    "shots": "node tools/shots.mjs",
+    "verify": "node tools/verify.mjs",
+    "test:astro": "node tools/test_astro.mjs"
+  },
+  "dependencies": {
+    "three": "^0.170.0",
+    "mp4-muxer": "^5.1.3",
+    "webm-muxer": "^5.0.3",
+    "fast-png": "^6.2.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}
