@@ -81,8 +81,8 @@ void main(){
     this.beam.renderOrder = 10;
   }
 
-  /** pose for race time t. speed m/s, grade %, hike flag; phase in cycles */
-  pose(phase, speed, grade, playbackSpeed) {
+  /** pose for race time t. speed m/s, grade %, phase in cycles; idle 0..1 blends to a standing pose (stops, finish) */
+  pose(phase, speed, grade, playbackSpeed, idle = 0) {
     const L = this.limbs;
     const hike = speed < 1.55 && grade > 6 || speed < 1.15;
     const run = !hike && speed > 0.4;
@@ -114,6 +114,19 @@ void main(){
     const bob = run ? Math.abs(Math.sin(ph)) * 0.05 * amp : Math.abs(Math.sin(ph)) * 0.015;
     this.body.position.y = bob - (run ? 0.02 : 0.03) - lean * 0.08;
     this.gait = hike ? 'hike' : (run ? 'run' : 'walk');
+    if (idle > 0) {
+      // standing: upright, legs straight and slightly apart, arms hanging with a little bend
+      const k = idle, mix = (o, key, v) => { o.rotation[key] += (v - o.rotation[key]) * k; };
+      mix(this.pelvis, 'x', 0); mix(this.torso, 'x', -0.04); mix(this.neck, 'x', 0.06);
+      for (const [side, sgn] of [['L', 1], ['R', -1]]) {
+        const l = L[side];
+        mix(l.hip, 'x', -0.02); mix(l.kn, 'x', 0.05); mix(l.an, 'x', 0);
+        mix(l.sh, 'x', 0.05); mix(l.el, 'x', -0.35); mix(l.sh, 'z', 0.1 * sgn);
+        l.hip.rotation.z = 0.04 * sgn * k;
+      }
+      this.body.position.y += (-0.005 - this.body.position.y) * k;
+      if (k > 0.5) this.gait = 'idle';
+    } else for (const side of ['L', 'R']) L[side].hip.rotation.z = 0;
     return this.gait;
   }
 }

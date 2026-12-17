@@ -3,6 +3,17 @@
 import * as THREE from 'three';
 import * as geo from './geo.js';
 
+/** free GPU resources of a subtree: geometries, materials and their own map textures (shared uniforms such as
+ *  terrain or sky textures are left alone; a shared material simply recompiles on next use) */
+export function disposeTree(root) {
+  const mats = new Set();
+  root.traverse(o => { o.geometry?.dispose?.(); for (const m of [].concat(o.material || [])) mats.add(m); });
+  for (const m of mats) {
+    for (const v of Object.values(m)) if (v && v.isTexture) v.dispose();
+    m.dispose?.();
+  }
+}
+
 export class Landmarks {
   constructor(app, segments) {
     this.app = app; this.segments = segments; this.group = new THREE.Group();
@@ -26,7 +37,7 @@ export class Landmarks {
         if (it.needsTerrain && !this.app.terrain.hasNearAt(it.wx, it.wz)) continue;
         it.obj = it.create(this.ctx); this.group.add(it.obj);
       } else if (it.obj && dist > it.viewRange * 1.25) {
-        this.group.remove(it.obj); it.obj.traverse(o => { o.geometry?.dispose?.(); }); it.obj = null;
+        this.group.remove(it.obj); disposeTree(it.obj); it.obj = null;
       }
       if (it.obj && it.update) it.update(it.obj, { t, L, p, d, cam: this.app.camera, app: this.app });
     }

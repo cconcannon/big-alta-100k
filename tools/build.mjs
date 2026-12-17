@@ -15,7 +15,29 @@ const out = path.join(root, 'data/out');
 if (!fs.existsSync(path.join(out, 'manifest.json'))) { console.error('data/out/manifest.json missing: run the pipeline first (python3 pipeline/build.py --km 0 10.4)'); process.exit(1); }
 const copy = (src, dst) => { fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(src, dst); };
 const man = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
-copy(path.join(out, 'manifest.json'), path.join(dist, 'data/manifest.json'));
+// --scan (dev): also ship blocks that exist on disk but are not in the manifest yet (a data build in
+// progress), so that ?unlock=1 can preview them. The manifest's meaning is unchanged; `scanned` lists additions.
+if (process.argv.includes('--scan')) {
+  const idx = (s) => (s[0] === 'm' ? -1 : 1) * parseInt(s.slice(1), 10);
+  const files = new Set(fs.readdirSync(path.join(out, 'terrain')));
+  const added = [];
+  for (const kind of ['near', 'mid']) {
+    const have = new Set(man[kind].blocks.map(b => b.name));
+    for (const f of [...files].sort()) {
+      const m = f.match(new RegExp(`^(${kind}_([pm]\\d+)_([pm]\\d+))\\.h\\.png$`)); if (!m || have.has(m[1])) continue;
+      const need = kind === 'near' ? ['c.jpg', 'm.png'] : ['c.jpg'];
+      if (!need.every(x => files.has(`${m[1]}.${x}`))) continue;
+      const b = { ix: idx(m[2]), iz: idx(m[3]), name: m[1] };
+      if (kind === 'near') b.f = files.has(`${m[1]}.f.json`);
+      else b.lights = files.has(`${m[1]}.lights.json`) ? 1 : 0;
+      man[kind].blocks.push(b); added.push(m[1]);
+    }
+  }
+  man.scanned = added;
+  console.log(`--scan: ${added.length} unlisted blocks added`);
+}
+fs.mkdirSync(path.join(dist, 'data'), { recursive: true });
+fs.writeFileSync(path.join(dist, 'data/manifest.json'), JSON.stringify(man));
 copy(path.join(out, 'course.json'), path.join(dist, 'data/course.json'));
 copy(path.join(out, 'stars.json'), path.join(dist, 'data/stars.json'));
 const T = (f) => copy(path.join(out, 'terrain', f), path.join(dist, 'data/terrain', f));
