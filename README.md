@@ -244,7 +244,8 @@ heightfield toward the sun azimuth (0.5° bins, blended), in a fine region of 3 
 the runner; the sun is soft over its 0.53° disc, and a sky-visibility term from the same horizons darkens valleys.
 They are on from 1° below the horizon. Trees, buildings, footbridges and the runner cast shadows through a three.js
 sun shadow map centred ahead of the runner and texel-snapped; built-in materials are patched so the sun is also
-gated by the terrain horizon.
+gated by the terrain horizon. Each region keeps its three maps (two azimuth bins and sky visibility) as tiles of
+one render target, so receiving shaders bind two horizon textures, not six.
 *Canopy*: tree crowns hide 70 % of the sky from a point under full cover and pass on 6 % of the horizontal direct
 sun as yellow-green diffuse light; cover comes from the blocks' canopy-cover grids.
 *Exposure* is a function of scene illuminance with a perceptual key. The terrain-horizon sunlight and canopy cover
@@ -337,6 +338,15 @@ Only file types the artifact host serves may be emitted (`tools/build.mjs` fails
 
 Budgets: full course ≤ ~400 files / 150 MiB; each file ≤ 8 MiB (hard limit 32). Per frame (checked by
 `verify.mjs`): ≤ 250 draw calls, ≤ 1.2 M triangles.
+
+Graphics limits: every shader must fit what WebGL2 guarantees, not what the test machine offers: 16 texture
+units per stage (32 combined), 224 fragment and 256 vertex uniform vectors, and no dependence on optional
+extensions (float textures are sampled with nearest filtering only; iPhones have no `OES_texture_float_linear`).
+Phones and most desktop drivers offer exactly 16 units per stage, while the software renderer used by the tools
+offers 32, so a program over the limit links in every check here and then leaves its objects out on real hardware.
+The terrain fragment shader is the tightest at 13 units. `verify.mjs` measures per-stage use of every program
+(`webgl2_guaranteed_limits`) and fails anything over. On the page, a shader the driver rejects or a lost context
+shows a notice, and the Help panel lists the driver, its limits and the message.
 
 ## Data sources
 
