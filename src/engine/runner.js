@@ -50,7 +50,7 @@ export class Runner {
       const sh2 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.27), shoe); sh2.position.set(0, -0.02, -0.05); sh2.castShadow = true; an.add(sh2);
       this.limbs[side] = { sh, el, hip, kn, an };
     }
-    this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+    this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); // shaded by trees and terrain like its surroundings
     // headlamp: real spot light for meshes + a faint visible beam cone
     this.spot = new THREE.SpotLight(0xfff4e6, 0, 80, 0.6, 0.85, 2);
     this.spot.position.set(0, 0, 0);

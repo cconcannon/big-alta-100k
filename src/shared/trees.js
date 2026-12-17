@@ -80,153 +80,232 @@ function finish(parts) {
 }
 
 // ------------------------------------------------------------------ albedos (linear)
+// Bark: dull, low-chroma (field reflectances of dry bark are ~0.08-0.20 with r/b <= ~2): redwood
+// red-brown, Douglas-fir grey-brown, oak / bay / alder grey; madrone is the one genuinely
+// cinnamon-red bark, eucalyptus pale grey-tan with peeling strips.
 const A = {
-  rwBark: lin(0.14, 0.066, 0.042), rwLeaf: [lin(0.055, 0.105, 0.045), lin(0.05, 0.095, 0.04), lin(0.062, 0.112, 0.05)],
-  dfBark: lin(0.12, 0.09, 0.07), dfLeaf: [lin(0.042, 0.085, 0.05), lin(0.048, 0.092, 0.055), lin(0.038, 0.078, 0.046)],
-  bayBark: lin(0.14, 0.12, 0.095), bayLeaf: [lin(0.07, 0.11, 0.045), lin(0.078, 0.118, 0.05), lin(0.062, 0.1, 0.04)],
-  madBark: lin(0.36, 0.12, 0.05), madLeaf: [lin(0.07, 0.13, 0.045), lin(0.08, 0.14, 0.05), lin(0.065, 0.12, 0.04)],
-  alBark: lin(0.30, 0.29, 0.26), alLeaf: [lin(0.16, 0.26, 0.07), lin(0.14, 0.23, 0.06), lin(0.18, 0.27, 0.08)], // 21 March: fresh, half-open leaves
-  oakBark: lin(0.13, 0.11, 0.09), oakLeaf: [lin(0.075, 0.12, 0.045), lin(0.09, 0.14, 0.05), lin(0.07, 0.11, 0.04)],
-  wilBark: lin(0.17, 0.14, 0.10), wilLeaf: [lin(0.15, 0.22, 0.07), lin(0.17, 0.25, 0.08), lin(0.13, 0.20, 0.06)], // new leaves and catkins
-  euBark: lin(0.50, 0.45, 0.36), euLeaf: [lin(0.12, 0.16, 0.10), lin(0.14, 0.18, 0.12), lin(0.11, 0.15, 0.09)],
-  cyBark: lin(0.12, 0.08, 0.055), cyLeaf: [lin(0.042, 0.085, 0.032), lin(0.05, 0.095, 0.038), lin(0.04, 0.078, 0.03)],
-  piBark: lin(0.10, 0.07, 0.05), piLeaf: [lin(0.05, 0.095, 0.042), lin(0.058, 0.105, 0.048), lin(0.046, 0.088, 0.04)],
+  rwBark: lin(0.105, 0.064, 0.050), rwLeaf: [lin(0.055, 0.105, 0.045), lin(0.05, 0.095, 0.04), lin(0.062, 0.112, 0.05)],
+  dfBark: lin(0.085, 0.072, 0.062), dfLeaf: [lin(0.042, 0.085, 0.05), lin(0.048, 0.092, 0.055), lin(0.038, 0.078, 0.046)],
+  bayBark: lin(0.12, 0.112, 0.098), bayLeaf: [lin(0.07, 0.11, 0.045), lin(0.078, 0.118, 0.05), lin(0.062, 0.1, 0.04)],
+  madBark: lin(0.22, 0.10, 0.06), madLeaf: [lin(0.07, 0.13, 0.045), lin(0.08, 0.14, 0.05), lin(0.065, 0.12, 0.04)],
+  alBark: lin(0.22, 0.215, 0.20), alLeaf: [lin(0.16, 0.26, 0.07), lin(0.14, 0.23, 0.06), lin(0.18, 0.27, 0.08)], // 21 March: fresh, half-open leaves
+  oakBark: lin(0.11, 0.104, 0.095), oakLeaf: [lin(0.075, 0.12, 0.045), lin(0.09, 0.14, 0.05), lin(0.07, 0.11, 0.04)],
+  wilBark: lin(0.14, 0.125, 0.10), wilLeaf: [lin(0.15, 0.22, 0.07), lin(0.17, 0.25, 0.08), lin(0.13, 0.20, 0.06)], // new leaves and catkins
+  euBark: lin(0.30, 0.28, 0.24), euLeaf: [lin(0.12, 0.16, 0.10), lin(0.14, 0.18, 0.12), lin(0.11, 0.15, 0.09)],
+  cyBark: lin(0.10, 0.075, 0.06), cyLeaf: [lin(0.042, 0.085, 0.032), lin(0.05, 0.095, 0.038), lin(0.04, 0.078, 0.03)],
+  piBark: lin(0.09, 0.07, 0.055), piLeaf: [lin(0.05, 0.095, 0.042), lin(0.058, 0.105, 0.048), lin(0.046, 0.088, 0.04)],
   scrub: [lin(0.11, 0.135, 0.065), lin(0.095, 0.125, 0.055), lin(0.13, 0.15, 0.08), lin(0.10, 0.13, 0.06)],
-  chap: [lin(0.075, 0.095, 0.05), lin(0.085, 0.10, 0.06), lin(0.07, 0.085, 0.045)], manz: lin(0.25, 0.06, 0.035),
-  ceanFl: lin(0.17, 0.19, 0.30), ceanLeaf: lin(0.05, 0.09, 0.04),
+  chap: [lin(0.075, 0.095, 0.05), lin(0.085, 0.10, 0.06), lin(0.07, 0.085, 0.045)], manz: lin(0.20, 0.07, 0.045),
+  // blue blossom (Ceanothus thyrsiflorus) in March: dark glossy leaves under panicles of blue-violet
+  // flowers; the flowers are small and only partly cover the bush, so they are a cast, not a coat
+  ceanFl: lin(0.085, 0.085, 0.20), ceanLeaf: [lin(0.045, 0.075, 0.035), lin(0.05, 0.082, 0.04), lin(0.042, 0.07, 0.036)],
   fern: [lin(0.06, 0.13, 0.03), lin(0.07, 0.15, 0.035)], huck: [lin(0.045, 0.09, 0.035), lin(0.055, 0.10, 0.04), lin(0.09, 0.15, 0.05)],
 };
 const pick = (a, k) => a[k % a.length];
 
-// ------------------------------------------------------------------ species builders, lod 0 hi / 1 mid
-/** one conifer branch tier: a drooping, jagged-edged lens (lathe) of radius R and thickness t */
-function tier(R, t, x, y, z, c, rr, seg = 8, droop = 0.5, jag = 0.3) {
-  const prof = [[0.04, 0.35], [0.6, 0.12 - droop * 0.3], [1.0, -0.45 - droop], [0.55, -0.55 - droop * 0.4], [0.04, -0.35]];
-  const pos = [], idx = [], o = rr() * 40;
-  for (const [pr, py] of prof) {
-    for (let s = 0; s < seg; s++) {
-      const a = (s + (pr > 0.9 ? 0.5 : 0)) / seg * 6.2832, k = 1 + jag * (vnoise(Math.cos(a) * 1.6 + o, Math.sin(a) * 1.6, 0.3) * 2 - 1) * (pr > 0.3 ? 1 : 0);
-      pos.push(x + Math.cos(a) * pr * R * k, y + py * t - (pr > 0.9 ? (k - 1) * t * 0.8 : 0), z + Math.sin(a) * pr * R * k);
-    }
+// ------------------------------------------------------------------ foliage masses
+// A crown is built from many small noise-displaced lobes. For soft shading each lobe's normals are
+// blended toward the normal of the whole crown envelope (a crown scatters light as a volume, so it
+// shades like one rounded mass with small-scale relief, not like a cluster of hard balls), and the
+// vertex colour carries a self-occlusion term: darker toward the inside and the underside of the
+// envelope (light reaching inner leaves has passed through outer ones).
+/** shading envelope: ellipsoid (x, y, z centre; ex, ey, ez semi-axes) or cone (kind 'cone': axis at x=z=0, apex ya, base yb, radius R) */
+function envAt(env, x, y, z) {
+  if (env.kind === 'cone') {
+    const f = Math.min(1, Math.max(0, (env.ya - y) / (env.ya - env.yb))), rr = Math.max(1e-3, env.R * f), d = Math.hypot(x, z);
+    const s = env.R / (env.ya - env.yb); // cone flank normal: radial + s * up
+    const nx = d > 1e-4 ? x / d : 0, nz = d > 1e-4 ? z / d : 0, l = Math.hypot(1, s);
+    return { n: [nx / l, s / l, nz / l], depth: Math.min(1.2, d / rr), up: f };
   }
-  for (let j = 0; j < prof.length - 1; j++) for (let s = 0; s < seg; s++) {
-    const a0 = j * seg + s, a1 = j * seg + (s + 1) % seg, b0 = (j + 1) * seg + s, b1 = (j + 1) * seg + (s + 1) % seg;
-    idx.push(a0, b0, a1, a1, b0, b1);
-  }
-  let g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
-  g.computeVertexNormals(); g = g.toNonIndexed();
-  return colorize(g, c, 0.2, 0.3, 1);
+  const dx = (x - env.x) / env.ex, dy = (y - env.y) / env.ey, dz = (z - env.z) / env.ez;
+  const nx = dx / env.ex, ny = dy / env.ey, nz = dz / env.ez, l = Math.hypot(nx, ny, nz) || 1;
+  return { n: [nx / l, ny / l, nz / l], depth: Math.min(1.2, Math.hypot(dx, dy, dz)), up: 0.5 - 0.5 * dy };
 }
-/** conifer crown: tiers of drooping branch layers with sky gaps between (hi), or a few stacked masses (mid) */
-function conifer(lod, r, y0, y1, taper, rad0, leaf, tiers, thick) {
-  const P = [];
-  if (lod) {
-    for (let k = 0; k < 3; k++) { const f = k / 2; P.push(blob((1 - f * taper) * rad0, 0, y0 + 0.08 + f * (y1 - y0 - 0.12), 0, 1.0, 0.55, 1.0, pick(leaf, k), r, 0.3, 0)); }
-    return P;
+/** one foliage lobe. o: {r, x, y, z, sx, sy, sz, yaw, droop, amp, detail, c, env, wl, ao} */
+function lobe(o, rr) {
+  const g = new THREE.IcosahedronGeometry(1, o.detail ?? 0);
+  const p = g.attributes.position, n = p.count, nrm = new Float32Array(n * 3), col = new Float32Array(n * 3);
+  const off = rr() * 50, amp = o.amp ?? 0.25, cy = Math.cos(o.yaw || 0), sy = Math.sin(o.yaw || 0), wl = o.wl ?? 0.35, ao = o.ao ?? 0.55;
+  const base = o.c;
+  for (let i = 0; i < n; i++) {
+    const dx = p.getX(i), dy = p.getY(i), dz = p.getZ(i);
+    const k = 1 + amp * (vnoise(dx * 2.2 + off, dy * 2.2, dz * 2.2) * 2 - 1) + amp * 0.5 * (vnoise(dx * 5 + off, dy * 5, dz * 5) * 2 - 1);
+    let lx = dx * k * o.sx * o.r, ly = dy * k * o.sy * o.r, lz = dz * k * o.sz * o.r;
+    if (ly < -0.55 * o.sy * o.r) ly = -0.55 * o.sy * o.r + (ly + 0.55 * o.sy * o.r) * 0.3; // flatter underside
+    if (o.droop) { const u = Math.max(0, dx * k * 0.5 + 0.5); ly -= o.droop * u * u * o.r; } // spray tips hang down
+    const x = o.x + lx * cy - lz * sy, z = o.z + lx * sy + lz * cy, y = o.y + ly;
+    p.setXYZ(i, x, y, z);
+    // lobe normal (rotated) blended with the envelope normal
+    let nx = dx / o.sx, ny = dy / o.sy, nz = dz / o.sz; const ll = Math.hypot(nx, ny, nz); nx /= ll; ny /= ll; nz /= ll;
+    const rnx = nx * cy - nz * sy, rnz = nx * sy + nz * cy;
+    const e = o.env ? envAt(o.env, x, y, z) : { n: [rnx, ny, rnz], depth: 1, up: 0.5 };
+    let fx = rnx * wl + e.n[0] * (1 - wl), fy = ny * wl + e.n[1] * (1 - wl), fz = rnz * wl + e.n[2] * (1 - wl); const fl = Math.hypot(fx, fy, fz) || 1;
+    nrm[i * 3] = fx / fl; nrm[i * 3 + 1] = fy / fl; nrm[i * 3 + 2] = fz / fl;
+    // colour: leaf-cluster noise, self-occlusion (inside / underside of the envelope darker)
+    const v = vnoise(x * 3.1 + off, y * 3.1, z * 3.1);
+    const occ = (1 - ao) + ao * Math.min(1, Math.pow(Math.min(1, e.depth), 1.6)) * (0.75 + 0.25 * (1 - Math.min(1, e.up)) * 2);
+    let kk = (1 + (v - 0.5) * 0.36) * Math.min(1.15, occ);
+    let r = base.r, gg = base.g, b = base.b;
+    if (o.flower) { // flower panicles on the sunny outer surface
+      const fv = vnoise(x * 6.5 + off * 2, y * 6.5, z * 6.5), w = Math.max(0, Math.min(1, (fv - 0.48) * 3.5)) * Math.max(0, fy / fl + 0.2) * o.flower.k;
+      r += (o.flower.c.r - r) * w; gg += (o.flower.c.g - gg) * w; b += (o.flower.c.b - b) * w;
+    }
+    col[i * 3] = r * kk; col[i * 3 + 1] = gg * kk; col[i * 3 + 2] = b * kk;
   }
-  for (let k = 0; k < tiers; k++) {
-    const f = k / (tiers - 1), y = y0 + f * (y1 - y0), rad = (1 - f * taper) * rad0 * (0.9 + r() * 0.2);
-    const a = r() * 6.28, off = 0.08 * rad;
-    P.push(tier(rad, thick * (0.8 + 0.4 * r()), Math.cos(a) * off, y, Math.sin(a) * off, pick(leaf, k), r, 8, 0.25 + 0.25 * (1 - f)));
+  g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1));
+  g.deleteAttribute('uv');
+  return g;
+}
+/** a rounded crown mass: n lobes spread over ellipsoid env (Fibonacci pattern, skipping the
+ *  underside), plus an inner core mass that closes the gaps. lr: lobe radius in units of env.ex */
+function cluster(P, rr, env, n, lr, leaf, detail, o = {}) {
+  const shade = o.shade || env, yMin = o.yMin ?? -0.45, rf = o.rf ?? 0.62;
+  for (let i = 0; i < n; i++) {
+    const yv = 1 - (1 - yMin) * (i + 0.5) / n, rxz = Math.sqrt(Math.max(0, 1 - yv * yv)), a = i * 2.39996 + rr() * 0.7;
+    const j = 0.88 + rr() * 0.24, r = env.ex * lr * (0.8 + rr() * 0.4);
+    P.push(lobe({ r, x: env.x + Math.cos(a) * rxz * env.ex * rf * j, y: env.y + yv * env.ey * rf * j, z: env.z + Math.sin(a) * rxz * env.ez * rf * j,
+      sx: 1, sy: o.sy ?? 0.85, sz: 1, yaw: rr() * 6.28, amp: o.amp ?? 0.28, detail, c: pick(leaf, i + 1), env: shade, flower: o.flower }, rr));
   }
-  P.push(blob(0.1, 0, y1 + 0.03, 0, 0.8, 1.2, 0.8, leaf[0], r, 0.2, 0));
+  if (o.core !== false) P.push(lobe({ r: 1, x: env.x, y: env.y, z: env.z, sx: env.ex * 0.74, sy: env.ey * 0.74, sz: env.ez * 0.74, amp: 0.22, detail: o.coreDetail ?? 0, c: leaf[0], env: shade, flower: o.flower }, rr));
+}
+/** keep foliage inside the pipeline's crown contract (pipeline/forest.py CROWN_EXT / CROWN_BASE):
+ *  horizontal extent <= ext (units of r), lowest foliage >= base (units of h) */
+function fit(P, ext, base) {
+  let e = 0, b = 1, top = 0;
+  for (const g of P) { const p = g.attributes.position, a = g.attributes.aPart; for (let i = 0; i < p.count; i++) if (a.getX(i) > 0.5) { e = Math.max(e, Math.hypot(p.getX(i), p.getZ(i))); b = Math.min(b, p.getY(i)); top = Math.max(top, p.getY(i)); } }
+  const sx = e > ext ? ext / e : 1, sy = b < base ? (top - base) / (top - b) : 1;
+  if (sx === 1 && sy === 1) return P;
+  for (const g of P) { const p = g.attributes.position, a = g.attributes.aPart; for (let i = 0; i < p.count; i++) if (a.getX(i) > 0.5) { p.setX(i, p.getX(i) * sx); p.setZ(i, p.getZ(i) * sx); p.setY(i, top - (top - p.getY(i)) * sy); } }
   return P;
 }
+// median crown radius / height per species in the built data (r/h; instances scale x, z by r and y by h)
+const ASP = { b: 0.32, m: 0.28, o: 0.45, a: 0.36, w: 0.47, e: 0.38, c: 0.43, p: 0.29 };
+// crown contract from pipeline/forest.py, less a small margin
+const EXT = { r: 1.08, d: 0.94, b: 1.01, m: 0.97, o: 1.06, a: 0.82, w: 1.01, e: 0.61, c: 0.81, p: 0.70 };
+const BASE = { r: 0.15, d: 0.19, b: 0.35, m: 0.44, o: 0.37, a: 0.21, w: 0.32, e: 0.38, c: 0.36, p: 0.45 };
+
+// ------------------------------------------------------------------ species builders, lod 0 hi / 1 mid
+/** conifer crown: whorls of drooping branch sprays around the stem, with sky between the tiers
+ *  (hi), or a stack of drooping discs (mid); shaded as one cone */
+function conifer(lod, r, y0, y1, taper, rad0, leaf, tiers, sprays, thick, droop, k) {
+  const P = [], env = { kind: 'cone', ya: y1 + 0.05, yb: y0 - 0.05, R: rad0 * 1.05 };
+  const nt = lod ? Math.max(4, Math.round(tiers / 2.6)) : tiers;
+  for (let t = 0; t < nt; t++) {
+    const f = t / (nt - 1), y = y0 + f * (y1 - y0), R = (1 - f * taper) * rad0 * (0.85 + r() * 0.3);
+    const dr = droop * (0.6 + 0.6 * (1 - f)); // lower branches hang more
+    if (lod) {
+      P.push(lobe({ r: R, x: 0, y, z: 0, sx: 1, sy: thick * 1.6 / R, sz: 1, yaw: r() * 6.28, droop: 0, amp: 0.3, detail: 0, c: pick(leaf, t), env, wl: 0.3 }, r));
+      continue;
+    }
+    const m = Math.max(3, Math.round(sprays * (1 - 0.45 * f))), a0 = r() * 6.28;
+    for (let s = 0; s < m; s++) {
+      const a = a0 + (s + r() * 0.35) / m * 6.2832, L = R * (0.5 + r() * 0.1);
+      P.push(lobe({ r: L, x: Math.cos(a) * L * 0.95, y, z: Math.sin(a) * L * 0.95, sx: 1, sy: thick / L, sz: 0.42 + r() * 0.12, yaw: a, droop: dr * 0.5, amp: 0.3, detail: 0, c: pick(leaf, t + s), env, wl: 0.35 }, r));
+    }
+  }
+  P.push(lobe({ r: 0.05, x: 0, y: y1 + 0.02, z: 0, sx: 0.8, sy: 1.6, sz: 0.8, amp: 0.2, detail: 0, c: leaf[0], env, wl: 0.5 }, r)); // leader
+  return fit(P, EXT[k], BASE[k]);
+}
 function redwood(lod, r) {
-  // tall straight column, buttressed, reddish fibrous bark bare for the lower third; narrow,
-  // irregular crown of drooping sprays with gaps
-  const P = [lod ? trunk(0.97, 0.15, 0.03, A.rwBark, r, 0, 0, 0, 5, 1) : trunk(0.97, 0.17, 0.025, A.rwBark, r, 0, 0, 0, 10, 5, 0.45, 0.5)];
-  return finish(P.concat(conifer(lod, r, 0.45, 0.93, 0.78, 0.95, A.rwLeaf, 7, 0.06)));
+  // tall straight column, buttressed, fibrous red-brown bark bare for the lower part; narrow,
+  // irregular spire of short drooping sprays with sky between them
+  const P = [lod ? trunk(0.97, 0.15, 0.03, A.rwBark, r, 0, 0, 0, 5, 1) : trunk(0.97, 0.17, 0.025, A.rwBark, r, 0, 0, 0, 10, 5, 0.3, 0.5)];
+  return finish(P.concat(conifer(lod, r, 0.42, 0.95, 0.8, 1.0, A.rwLeaf, 12, 5, 0.035, 0.32, 'r')));
 }
 function douglas(lod, r) {
-  // conical, dense, lower branches retained; grey-brown furrowed bark
-  const P = [lod ? trunk(0.9, 0.08, 0.02, A.dfBark, r, 0, 0, 0, 5, 1) : trunk(0.92, 0.085, 0.02, A.dfBark, r, 0, 0, 0, 8, 3, 0.25, 0.25)];
-  return finish(P.concat(conifer(lod, r, 0.4, 0.93, 0.85, 0.9, A.dfLeaf, 7, 0.07)));
+  // conical, dense, lower branches retained, sprays sweep out and down; grey-brown furrowed bark
+  const P = [lod ? trunk(0.9, 0.08, 0.02, A.dfBark, r, 0, 0, 0, 5, 1) : trunk(0.92, 0.085, 0.02, A.dfBark, r, 0, 0, 0, 8, 3, 0.2, 0.25)];
+  return finish(P.concat(conifer(lod, r, 0.36, 0.95, 0.88, 0.95, A.dfLeaf, 10, 5, 0.045, 0.22, 'd')));
+}
+/** broadleaf crown: one or more rounded masses over the stems */
+function broad(lod, r, envs, leaf, k, o = {}) {
+  const P = [], shade = o.shade;
+  // instances are scaled by (r, h, r): a lobe that should be round in metres has sy = r/h (species median)
+  for (const e of envs) cluster(P, r, e, lod ? e.nm ?? 3 : e.n, lod ? e.lr * 1.4 : e.lr, leaf, lod ? 0 : 1, { shade: shade || e, sy: (e.sy ?? 0.85) * ASP[k], yMin: e.yMin, core: e.core, coreDetail: lod ? 0 : 1 });
+  return fit(P, EXT[k], BASE[k]);
 }
 function bay(lod, r) {
-  // multi-stem (bay laurel / tanoak), irregular billowing crown
+  // bay laurel / tanoak: multi-stem, irregular billowing crown of several domes
   const P = [];
   for (let k = 0; k < (lod ? 2 : 3); k++) { const a = k * 2.1 + r(); P.push(trunk(0.5, 0.06, 0.03, A.bayBark, r, (0.18 + r() * 0.12) * (k % 2 ? 1 : -1), Math.cos(a) * 0.05, Math.sin(a) * 0.05, lod ? 4 : 6, lod ? 1 : 2)); }
-  const n = lod ? 2 : 5;
-  for (let k = 0; k < n; k++) {
-    const a = k * 2.4 + r(), d = k === 0 ? 0 : 0.42;
-    P.push(blob(k === 0 ? 0.62 : 0.45, Math.cos(a) * d, k === 0 ? 0.66 : 0.52 + r() * 0.3, Math.sin(a) * d, 1.15, 0.85, 1.15, pick(A.bayLeaf, k), r, 0.28, lod ? 0 : 1));
-  }
-  return finish(P);
+  const shade = { x: 0, y: 0.64, z: 0, ex: 0.95, ey: 0.36, ez: 0.95 };
+  return finish(P.concat(broad(lod, r, [
+    { x: 0, y: 0.7, z: 0, ex: 0.62, ey: 0.3, ez: 0.62, n: 7, nm: 3, lr: 0.46 },
+    { x: 0.42, y: 0.58, z: 0.18, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 1, lr: 0.55, core: false },
+    { x: -0.36, y: 0.6, z: -0.3, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 1, lr: 0.55, core: false },
+  ], A.bayLeaf, 'b', { shade })));
 }
 function madrone(lod, r) {
-  // smooth orange-red sinuous stems, rounded clustered crown
+  // smooth cinnamon-red sinuous stems, rounded clustered crown
   const P = [];
   for (let k = 0; k < 2; k++) {
     const s = k ? 1 : -1;
     P.push(trunk(0.32, 0.065, 0.05, A.madBark, r, 0.28 * s, 0, 0, lod ? 4 : 7, lod ? 1 : 2, 0.08));
     if (!lod) P.push(trunk(0.3, 0.05, 0.025, A.madBark, r, -0.1 * s, -Math.sin(0.28 * s) * 0.32, 0, 6, 2, 0.08).translate(0, 0.3, 0));
   }
-  const n = lod ? 2 : 4;
-  for (let k = 0; k < n; k++) {
-    const a = k * 2.6 + r(), d = k === 0 ? 0 : 0.45;
-    P.push(blob(k === 0 ? 0.55 : 0.42, Math.cos(a) * d, 0.68 + r() * 0.14, Math.sin(a) * d, 1.2, 0.75, 1.2, pick(A.madLeaf, k), r, 0.3, lod ? 0 : 1));
-  }
-  return finish(P);
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.72, z: 0, ex: 0.85, ey: 0.27, ez: 0.85, n: 10, nm: 4, lr: 0.39, sy: 0.8 }], A.madLeaf, 'm')));
 }
 function alder(lod, r) {
-  // pale straight stem, open airy crown of fresh spring leaves
+  // pale straight stem, open airy crown of fresh spring leaves (fewer, separated lobes)
   const P = [trunk(0.85, 0.06, 0.02, A.alBark, r, 0, 0, 0, lod ? 4 : 7, lod ? 1 : 3, 0.1)];
-  const n = lod ? 2 : 5;
-  for (let k = 0; k < n; k++) {
-    const a = k * 2.3 + r(), d = k === 0 ? 0 : 0.38;
-    P.push(blob(k === 0 ? 0.5 : 0.36, Math.cos(a) * d, 0.5 + k * 0.09, Math.sin(a) * d, 1.1, 0.95, 1.1, pick(A.alLeaf, k), r, 0.38, lod ? 0 : 1));
-  }
-  return finish(P);
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.62, z: 0, ex: 0.7, ey: 0.36, ez: 0.7, n: 9, nm: 3, lr: 0.36, yMin: -0.6 }], A.alLeaf, 'a')));
 }
 function eucalyptus(lod, r) {
-  const P = [trunk(0.62, 0.04, 0.02, A.euBark, r, 0, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
+  // blue gum: tall pale bole, open irregular crown of separate pendulous clumps
+  const P = [trunk(0.62, 0.04, 0.02, A.euBark, r, 0, 0, 0, lod ? 4 : 6, lod ? 1 : 3, 0.25)];
   if (!lod) P.push(trunk(0.25, 0.018, 0.01, A.euBark, r, 0.35), trunk(0.25, 0.018, 0.01, A.euBark, r, -0.4));
-  const B = [[0.3, 0.05, 0.6, 0, 1.15], [0.26, -0.3, 0.72, 0.15, 1.1], [0.25, 0.3, 0.78, -0.18, 1.1], [0.22, 0, 0.9, 0.2, 0.9], [0.2, 0.15, 0.5, 0.3, 1]];
-  B.slice(0, lod ? 3 : 5).forEach((b, k) => P.push(blob(b[0] * (lod ? 1.2 : 1), b[1], b[2], b[3], 1, b[4], 1, pick(A.euLeaf, k), r, 0.3, lod ? 0 : 1)));
-  return finish(P);
+  const shade = { x: 0, y: 0.72, z: 0, ex: 0.6, ey: 0.26, ez: 0.6 };
+  return finish(P.concat(broad(lod, r, [
+    { x: 0.02, y: 0.86, z: 0, ex: 0.36, ey: 0.15, ez: 0.36, n: 4, nm: 1, lr: 0.48, sy: 1.15 },
+    { x: -0.3, y: 0.72, z: 0.12, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 1, lr: 0.5, sy: 1.2, core: false },
+    { x: 0.28, y: 0.7, z: -0.16, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 1, lr: 0.5, sy: 1.2, core: false },
+    { x: 0.1, y: 0.56, z: 0.3, ex: 0.24, ey: 0.11, ez: 0.24, n: 3, nm: 1, lr: 0.55, sy: 1.2, core: false },
+  ], A.euLeaf, 'e', { shade })));
 }
 function cypress(lod, r) {
+  // Monterey cypress: leaning trunk, wind-sheared flat-topped crown in broad horizontal layers
   const P = [trunk(0.45, 0.06, 0.03, A.cyBark, r, -0.18, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
   if (!lod) P.push(trunk(0.35, 0.035, 0.02, A.cyBark, r, -0.6, 0.02, 0));
-  const n = lod ? 3 : 5;
-  for (let k = 0; k < n; k++) {
-    const kk = lod ? k * 2 : k, y = 0.5 + kk * 0.1, sx = 1.5 - kk * 0.12;
-    P.push(blob(0.42 - kk * 0.03, 0.12 + kk * 0.08, y, (r() - 0.5) * 0.4, sx, lod ? 0.6 : 0.42, 1.1, pick(A.cyLeaf, k), r, 0.28, lod ? 0 : 1));
-  }
-  return finish(P);
+  const shade = { x: 0.15, y: 0.66, z: 0, ex: 0.8, ey: 0.3, ez: 0.62 };
+  return finish(P.concat(broad(lod, r, [
+    { x: 0.08, y: 0.56, z: 0, ex: 0.72, ey: 0.13, ez: 0.55, n: 5, nm: 1, lr: 0.36, sy: 0.6 },
+    { x: 0.2, y: 0.7, z: 0.04, ex: 0.62, ey: 0.12, ez: 0.48, n: 4, nm: 1, lr: 0.38, sy: 0.6, core: false },
+    { x: 0.3, y: 0.83, z: -0.04, ex: 0.46, ey: 0.1, ez: 0.38, n: 4, nm: 1, lr: 0.42, sy: 0.6, core: false },
+  ], A.cyLeaf, 'c', { shade })));
 }
 function pine(lod, r) {
-  const P = [trunk(0.55, 0.05, 0.025, A.piBark, r, 0, 0, 0, lod ? 4 : 6, lod ? 1 : 3),
-    blob(0.42, 0, 0.68, 0, 1.2, 0.8, 1.2, A.piLeaf[0], r, 0.22, lod ? 0 : 1), blob(0.32, 0.35, 0.8, 0.1, 1, 0.75, 1, A.piLeaf[1], r, 0.22, lod ? 0 : 1)];
-  if (!lod) P.push(blob(0.3, -0.3, 0.85, -0.1, 1, 0.75, 1, A.piLeaf[2], r));
-  return finish(P);
+  // Monterey pine: rounded-to-flat-topped irregular crown of dense clumps
+  const P = [trunk(0.55, 0.05, 0.025, A.piBark, r, 0, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
+  const shade = { x: 0, y: 0.72, z: 0, ex: 0.7, ey: 0.26, ez: 0.7 };
+  return finish(P.concat(broad(lod, r, [
+    { x: 0, y: 0.75, z: 0, ex: 0.5, ey: 0.2, ez: 0.5, n: 6, nm: 2, lr: 0.47 },
+    { x: 0.3, y: 0.68, z: 0.12, ex: 0.32, ey: 0.15, ez: 0.32, n: 3, nm: 1, lr: 0.55, core: false },
+    { x: -0.28, y: 0.7, z: -0.14, ex: 0.32, ey: 0.15, ez: 0.32, n: 3, nm: 1, lr: 0.55, core: false },
+  ], A.piLeaf, 'p', { shade })));
 }
 function oak(lod, r) {
-  // coast live oak: broad dense rounded crown on a short leaning trunk (savanna oaks are the wide ones)
+  // coast live oak: broad dense rounded crown on a short leaning trunk with spreading limbs
   const P = [trunk(0.42, 0.07, 0.04, A.oakBark, r, 0.15, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
   if (!lod) P.push(trunk(0.3, 0.035, 0.02, A.oakBark, r, -0.7, 0.03, 0).translate(0, 0.25, 0), trunk(0.3, 0.035, 0.02, A.oakBark, r, 0.9, 0.05, 0).translate(0, 0.22, 0));
-  P.push(blob(0.5, 0, 0.62, 0, 1.6, 0.85, 1.5, A.oakLeaf[0], r, 0.22, lod ? 0 : 1), blob(0.38, 0.5, 0.56, 0.2, 1.2, 0.8, 1.2, A.oakLeaf[1], r, 0.22, lod ? 0 : 1));
-  if (!lod) P.push(blob(0.38, -0.45, 0.62, -0.25, 1.2, 0.8, 1.2, A.oakLeaf[2], r));
-  return finish(P);
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.64, z: 0, ex: 0.92, ey: 0.32, ez: 0.88, n: 11, nm: 4, lr: 0.36, sy: 0.8 }], A.oakLeaf, 'o')));
 }
 function willow(lod, r) {
-  const P = [trunk(0.35, 0.04, 0.02, A.wilBark, r, 0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3), trunk(0.35, 0.04, 0.02, A.wilBark, r, -0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3),
-    blob(0.5, 0, 0.58, 0, 1.7, 0.9, 1.5, A.wilLeaf[0], r, 0.22, lod ? 0 : 1), blob(0.4, 0.45, 0.5, 0.25, 1.2, 0.8, 1.2, A.wilLeaf[1], r, 0.22, lod ? 0 : 1)];
-  if (!lod) P.push(blob(0.38, -0.45, 0.52, -0.2, 1.2, 0.8, 1.2, A.wilLeaf[2], r));
-  return finish(P);
+  const P = [trunk(0.35, 0.04, 0.02, A.wilBark, r, 0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3), trunk(0.35, 0.04, 0.02, A.wilBark, r, -0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.6, z: 0, ex: 0.92, ey: 0.32, ez: 0.82, n: 10, nm: 3, lr: 0.37, sy: 0.9 }], A.wilLeaf, 'w')));
 }
 const BUILD = { r: redwood, d: douglas, b: bay, m: madrone, o: oak, a: alder, w: willow, e: eucalyptus, c: cypress, p: pine };
 const FAR = {
   r: () => finish([cone(0.3, 1.0, 0.75, A.rwLeaf[0], 5), cone(0.12, 0.5, 0.12, A.rwBark, 4)]),
-  d: () => finish([cone(0.2, 1.0, 0.95, A.dfLeaf[0], 6)]),
-  c: () => finish([blob(0.5, 0, 0.62, 0, 1.5, 0.62, 1.1, A.cyLeaf[0], rng(3), 0.15, 0)]),
-  e: () => finish([blob(0.5, 0, 0.72, 0, 1.15, 0.75, 1.1, A.euLeaf[0], rng(4), 0.15, 0)]),
+  d: () => finish([cone(0.2, 1.0, 0.9, A.dfLeaf[0], 6)]),
+  c: () => finish([blob(0.5, 0, 0.66, 0, 1.5, 0.5, 1.1, A.cyLeaf[0], rng(3), 0.15, 0)]),
+  e: () => finish([blob(0.4, 0, 0.74, 0, 1.15, 0.65, 1.1, A.euLeaf[0], rng(4), 0.15, 0)]),
 };
 function farTree(k) {
   if (FAR[k]) return FAR[k]();
   const leaf = { b: A.bayLeaf, m: A.madLeaf, o: A.oakLeaf, a: A.alLeaf, w: A.wilLeaf, p: A.piLeaf }[k][0];
-  return finish([blob(0.5, 0, 0.62, 0, k === 'o' || k === 'w' ? 1.5 : 1.2, 0.68, 1.3, leaf, rng(k.charCodeAt(0)), 0.15, 0)]);
+  return finish([blob(0.5, 0, 0.66, 0, k === 'o' || k === 'w' ? 1.5 : 1.2, 0.6, 1.3, leaf, rng(k.charCodeAt(0)), 0.15, 0)]);
 }
 
 /** -> { hi: {code: geometry}, mid: {...}, far: {...} } for the tree species codes */
@@ -240,23 +319,27 @@ export function treeGeometries(codes) {
 
 // ------------------------------------------------------------------ shrubs and understory
 function scrub(lod, r) {
+  // coyote brush / sage: low rounded mound of small lobes
   const P = [];
-  for (let k = 0; k < (lod ? 3 : 5); k++) {
-    const a = k * 2.4 + r(), d = k === 0 ? 0 : 0.35 + r() * 0.35;
-    P.push(blob(0.5 - k * 0.04, Math.cos(a) * d, 0.42 - k * 0.04, Math.sin(a) * d, 1.3, 0.85, 1.25, pick(A.scrub, k), r, 0.25, lod ? 0 : 1));
-  }
-  return finish(P);
+  cluster(P, r, { x: 0, y: 0.5, z: 0, ex: 0.95, ey: 0.45, ez: 0.9 }, lod ? 4 : 13, lod ? 0.48 : 0.32, A.scrub, 0, { sy: 0.85, yMin: -0.35 });
+  return finish(fitShrub(P));
 }
 function chaparral(lod, r, cean) {
-  // manzanita / chamise: dense rounded mass over red-barked crooked stems; ceanothus: blue bloom
+  // manzanita / chamise: dense rounded mass over red-barked crooked stems; ceanothus: dark green
+  // with a blue-violet flower cast on the sunny upper surface
   const P = [];
   if (!lod) for (let k = 0; k < 3; k++) P.push(trunk(0.35, 0.05, 0.02, A.manz, r, (k - 1) * 0.5, 0, 0, 4, 1));
-  for (let k = 0; k < (lod ? 2 : 5); k++) {
-    const a = k * 2.2 + r(), d = k === 0 ? 0 : 0.45 + r() * 0.2;
-    const c = cean ? (k % 2 ? A.ceanFl : lin(0.07, 0.10, 0.06)) : pick(A.chap, k);
-    P.push(blob(0.52 - k * 0.03, Math.cos(a) * d, 0.44 - k * 0.03, Math.sin(a) * d, 1.2, 0.95, 1.2, k === 0 && cean ? A.ceanLeaf : c, r, 0.3, lod ? 0 : 1));
-  }
-  return finish(P);
+  cluster(P, r, { x: 0, y: 0.52, z: 0, ex: 0.95, ey: 0.46, ez: 0.92 }, lod ? 4 : 14, lod ? 0.5 : 0.32, cean ? A.ceanLeaf : A.chap, 0,
+    { sy: 0.9, yMin: -0.35, flower: cean ? { c: A.ceanFl, k: lod ? 0.45 : 0.6 } : null });
+  return finish(fitShrub(P));
+}
+/** shrub models: horizontal extent <= 1.3 w (pipeline/forest.py SHRUB_EXT 1.35), height 1 */
+function fitShrub(P) {
+  let e = 0, top = 0;
+  for (const g of P) { const p = g.attributes.position; for (let i = 0; i < p.count; i++) { e = Math.max(e, Math.hypot(p.getX(i), p.getZ(i))); top = Math.max(top, p.getY(i)); } }
+  const sx = Math.min(1, 1.3 / e), sy = 1 / top;
+  for (const g of P) { const p = g.attributes.position; for (let i = 0; i < p.count; i++) { p.setX(i, p.getX(i) * sx); p.setZ(i, p.getZ(i) * sx); p.setY(i, Math.max(0, p.getY(i)) * sy); } }
+  return P;
 }
 function fern(lod) {
   // sword fern: rosette of arching fronds (double-sided strips)
@@ -287,11 +370,8 @@ function huckle(lod, r) {
   // evergreen huckleberry / hazel / young bay: upright twiggy bush
   const P = [];
   if (!lod) P.push(trunk(0.6, 0.03, 0.015, A.bayBark, r, 0.15, 0, 0, 4, 1), trunk(0.55, 0.03, 0.015, A.bayBark, r, -0.2, 0, 0, 4, 1));
-  for (let k = 0; k < (lod ? 2 : 4); k++) {
-    const a = k * 2.5 + r(), d = k === 0 ? 0 : 0.35;
-    P.push(blob(0.45 - k * 0.04, Math.cos(a) * d, 0.55 + k * 0.08, Math.sin(a) * d, 1.0, 1.0, 1.0, pick(A.huck, k), r, 0.32, lod ? 0 : 1));
-  }
-  return finish(P);
+  cluster(P, r, { x: 0, y: 0.58, z: 0, ex: 0.7, ey: 0.42, ez: 0.7 }, lod ? 3 : 10, lod ? 0.55 : 0.36, A.huck, 0, { sy: 1.0, yMin: -0.5 });
+  return finish(fitShrub(P));
 }
 /** -> { hi: {code: geometry}, mid: {...} } for the shrub codes ('sxnfu') */
 export function shrubGeometries(codes) {
