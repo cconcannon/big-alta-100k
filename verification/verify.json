@@ -1,0 +1,68 @@
+{
+ "started": "2026-12-17T00:29:34.262Z",
+ "sun_table": {
+  "pass": true,
+  "output": [
+   "  39540  16:59     26.93      26.94    247.61     247.60   0.006  -0.007",
+   "worst abs error (deg): 0.017 PASS",
+   "Polaris world dir: alt 37.27 grid az 0.01 true az 0.33 convergence 0.321"
+  ]
+ },
+ "load_and_playback": {
+  "pass": true,
+  "readyMs": 1973,
+  "raceSecondsPlayed": 600,
+  "playing": true,
+  "speed": 30,
+  "fpsHeadless": 4,
+  "consoleErrors": [],
+  "externalRequests": []
+ },
+ "streaming": {
+  "pass": true,
+  "samples": 44,
+  "distinctNearBlocksSeen": 9,
+  "totalLoads": 20,
+  "totalUnloads": 8,
+  "nearResidentAtEnd": 6,
+  "nearBlockUnderRunnerEverySample": true
+ },
+ "runner_on_ground": {
+  "pass": true,
+  "maxAbsRunnerMinusTerrain_m": 0
+ },
+ "camera_above_terrain": {
+  "pass": true,
+  "minCameraClearance_m": 1.59
+ },
+ "render_budgets": {
+  "pass": true,
+  "maxDrawCalls": 98,
+  "maxTriangles": 1049244,
+  "maxTextures": 17
+ },
+ "export": {
+  "pass": true,
+  "frames": 300,
+  "codec": "avc1.640033",
+  "container": "mp4",
+  "size": 1035045,
+  "filename": "big-alta-100k-km1.0-2.5-chase-60x.mp4",
+  "renderMs": 108566,
+  "ffprobe": {
+   "codec": "h264",
+   "w": 640,
+   "h": 360,
+   "frames": 300,
+   "fps": "30/1",
+   "duration": 10,
+   "format": "mov,mp4,m4a,3gp,3g2,mj2"
+  }
+ },
+ "test_session_console": {
+  "pass": true,
+  "consoleErrors": [],
+  "externalRequests": []
+ },
+ "finished": "2026-12-17T00:32:48.436Z"
+}

@@ -1,6 +1,6 @@
 """Top-down registration check: rendered near-block colour (NAIP, ghost bridge inpainted)
 + course track + modelled bridge axis/towers/bents + Overture GGB centreline + ground-truth
-tower centres. Writes verification/registration.png and prints offsets (metres).
+tower centres. Writes verification/registration.jpg and prints offsets (metres).
 usage: python3 tools/registration.py"""
 import sys, json, math, subprocess
 from pathlib import Path
@@ -75,5 +75,5 @@ img = img.resize((img.width // 2, img.height // 2), Image.LANCZOS)
 dr = ImageDraw.Draw(img)
 dr.text((10, 10), "red: course  cyan: modelled bridge axis/towers  white: ground-truth tower centres  yellow: Overture GGB  magenta: viaduct crossing", fill=(255, 255, 255))
 (ROOT / "verification").mkdir(exist_ok=True)
-img.save(ROOT / "verification/registration.png")
+img.convert("RGB").save(ROOT / "verification/registration.jpg", quality=85)
 print(json.dumps(out, indent=1))

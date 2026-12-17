@@ -43,7 +43,7 @@ varying vec3 vDir;
 void main() {
   vDir = position;
   vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(position, 1.0);
-  gl_Position = p.xyww;
+  gl_Position = vec4(p.xy, p.w * 0.9999, p.w);
 }`;
 const SKY_FS = /* glsl */`
 precision highp float;
@@ -94,7 +94,7 @@ void main() {
   vCol /= (gl_PointSize * gl_PointSize / 4.0);
   if (el < -0.01) vCol = vec3(0.0);
   vec4 p = projectionMatrix * mat4(mat3(viewMatrix)) * vec4(d, 1.0);
-  gl_Position = p.xyww;
+  gl_Position = vec4(p.xy, p.w * 0.9999, p.w);
 }`;
 const STAR_FS = /* glsl */`
 precision highp float;
