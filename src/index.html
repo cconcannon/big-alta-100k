@@ -64,6 +64,7 @@
     <div id="timelineWrap"><canvas id="timeline" aria-label="Timeline: click or drag to seek" tabindex="0"></canvas><div id="tlTip" role="tooltip"></div></div>
   </footer>
   <div id="toast" role="status"></div>
+  <button id="glNotice" class="hidden" type="button" role="alert"></button>
   <div id="buffering" role="status" aria-live="polite"><i></i>Loading terrain…</div>
   <div id="loading"><div class="lbox"><div class="ltitle">Big Alta 100K</div><div class="lsub" id="loadMsg">Loading terrain…</div><div class="bar"><i id="loadBar"></i></div></div></div>
   <div id="help" class="panel hidden" role="dialog" aria-label="Help">
@@ -81,6 +82,7 @@
       <li>Links can start anywhere: <code>?km=36&amp;cam=first&amp;speed=5&amp;light=race</code></li>
     </ul>
     <p class="fine">Terrain: USGS 3DEP 1 m lidar and 10 m DEM. Imagery: USDA NAIP colour-matched to Sentinel-2 (24 Mar 2026). Trees: Meta/WRI canopy height. Roads, trails, buildings: Overture Maps (OpenStreetMap). Track: the runner's GPS, map-matched. Sun and stars computed for the actual date and time.</p>
+    <p class="fine" id="glInfo"></p>
     <button class="pill" id="btnHelpClose">Close</button>
   </div>
   <div id="exportPanel" class="panel hidden" role="dialog" aria-label="Export video">

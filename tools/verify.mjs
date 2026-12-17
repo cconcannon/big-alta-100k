@@ -105,6 +105,47 @@ if (!has('skip-playback')) {
   ok('runner_on_ground', maxFloat < 0.05, { maxAbsRunnerMinusTerrain_m: +maxFloat.toFixed(4), samples: grounded.length });
   ok('camera_above_terrain', clear('chase') > 0.3 && clear('first') > 0.3, { minChaseClearance_m: +clear('chase').toFixed(2), minFirstClearance_m: +clear('first').toFixed(2) });
   ok('render_budgets', maxCalls <= 250 && maxTris <= 1.2e6, { maxDrawCalls: maxCalls, maxTriangles: maxTris, samplesOverTriangleBudget: samples.filter(s => s.tris > 1.2e6).length, maxTerrainTriangles: Math.max(...samples.map(s => s.terrainTris || 0)), maxShadowPassTriangles: Math.max(...samples.map(s => s.shadowTris || 0)), heaviest: { km: heavy.km, cam: heavy.cam, calls: heavy.calls, tris: heavy.tris }, maxTextures: Math.max(...samples.map(s => s.textures)) });
+  // Texture units and uniform storage per shader stage, against what WebGL2 guarantees: 16 texture units per
+  // stage (32 combined), 256 vertex and 224 fragment uniform vectors. Phones and most desktop drivers offer
+  // exactly 16 units per stage; the software renderer this runs on offers 32, so a program over the limit links
+  // here and silently fails on real hardware (the ground once vanished that way). Per-stage use is measured
+  // exactly: each program is relinked twice with the other stage's main() emptied, so only one stage's uniforms
+  // stay active. Runs after the sweep, when the night, twilight and day programs have all been compiled.
+  {
+    const progs = await page.evaluate(() => {
+      const r = window.BA.app.renderer, gl = r.getContext();
+      const SAMPLER = new Set(['SAMPLER_2D', 'SAMPLER_3D', 'SAMPLER_CUBE', 'SAMPLER_2D_SHADOW', 'SAMPLER_2D_ARRAY', 'SAMPLER_2D_ARRAY_SHADOW', 'SAMPLER_CUBE_SHADOW', 'INT_SAMPLER_2D', 'INT_SAMPLER_3D', 'INT_SAMPLER_CUBE', 'INT_SAMPLER_2D_ARRAY', 'UNSIGNED_INT_SAMPLER_2D', 'UNSIGNED_INT_SAMPLER_3D', 'UNSIGNED_INT_SAMPLER_CUBE', 'UNSIGNED_INT_SAMPLER_2D_ARRAY'].map(n => gl[n]));
+      const rows = (t) => (t === gl.FLOAT_MAT4 || t === gl.FLOAT_MAT4x2 || t === gl.FLOAT_MAT4x3) ? 4 : (t === gl.FLOAT_MAT3 || t === gl.FLOAT_MAT3x2 || t === gl.FLOAT_MAT3x4) ? 3 : (t === gl.FLOAT_MAT2 || t === gl.FLOAT_MAT2x3 || t === gl.FLOAT_MAT2x4) ? 2 : 1;
+      const emptied = (src) => src.replace(/void\s+main\s*\(\s*(void)?\s*\)/, 'void baUnusedMain()') + '\nvoid main() {}\n';
+      const use = (vsSrc, fsSrc) => {
+        const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; };
+        const vs = sh(gl.VERTEX_SHADER, vsSrc), fs = sh(gl.FRAGMENT_SHADER, fsSrc), p = gl.createProgram();
+        gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+        let out;
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) out = { error: (gl.getProgramInfoLog(p) || gl.getShaderInfoLog(vs) || gl.getShaderInfoLog(fs) || 'link failed').slice(0, 200) };
+        else {
+          out = { samplers: 0, vectors: 0, names: [] };
+          for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const u = gl.getActiveUniform(p, i); if (SAMPLER.has(u.type)) { out.samplers += u.size; out.names.push(u.name); } else out.vectors += rows(u.type) * u.size; }
+        }
+        gl.deleteProgram(p); gl.deleteShader(vs); gl.deleteShader(fs); return out;
+      };
+      return r.info.programs.map(p => {
+        const vsSrc = gl.getShaderSource(p.vertexShader), fsSrc = gl.getShaderSource(p.fragmentShader);
+        return { name: p.name || p.type, vertex: use(vsSrc, emptied(fsSrc)), fragment: use(emptied(vsSrc), fsSrc) };
+      });
+    });
+    const glState = await page.evaluate(() => window.BA.getState().gl);
+    const unmeasured = progs.filter(p => p.vertex.error || p.fragment.error);
+    const over = progs.filter(p => !p.vertex.error && !p.fragment.error && (p.fragment.samplers > 16 || p.vertex.samplers > 16 || p.fragment.samplers + p.vertex.samplers > 32 || p.fragment.vectors > 224 || p.vertex.vectors > 256));
+    const max = (f) => Math.max(0, ...progs.map(p => f(p) || 0));
+    const top = progs.filter(p => !p.fragment.error).reduce((a, p) => (!a || p.fragment.samplers > a.fragment.samplers ? p : a), null);
+    ok('webgl2_guaranteed_limits', progs.length > 0 && over.length === 0 && unmeasured.length === 0 && glState.errors.length === 0, {
+      programs: progs.length, maxFragmentSamplers: max(p => p.fragment.samplers), maxVertexSamplers: max(p => p.vertex.samplers), maxFragmentUniformVectors: max(p => p.fragment.vectors), maxVertexUniformVectors: max(p => p.vertex.vectors),
+      guaranteed: { fragmentSamplers: 16, vertexSamplers: 16, combinedSamplers: 32, fragmentUniformVectors: 224, vertexUniformVectors: 256 }, thisRenderer: { textureUnits: glState.textureUnits },
+      heaviest: top && { name: top.name, fragmentSamplers: top.fragment.names, vertexSamplers: top.vertex.names },
+      overLimit: over.map(p => ({ name: p.name, fragment: p.fragment.names, vertex: p.vertex.names })).slice(0, 4), unmeasured: unmeasured.map(p => ({ name: p.name, error: p.vertex.error || p.fragment.error })).slice(0, 4), shaderErrors: glState.errors,
+    });
+  }
   fs.mkdirSync(path.join(root, 'verification/tmp'), { recursive: true });
   fs.writeFileSync(kmArg ? outFile.replace(/\.json$/, '_samples.json') : path.join(root, 'verification/streaming.json'), JSON.stringify(samples, null, 1));
 

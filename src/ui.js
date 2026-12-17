@@ -21,6 +21,14 @@ export class UI {
     const bar = box.querySelector('.bar'); if (bar) bar.style.display = 'none';
   }
   elapsed(t) { return `${Math.floor(t / 3600)}:${pad(t / 60 % 60)}:${pad(t % 60)}`; }
+  /** persistent warning when the graphics driver rejected part of the scene (tap for details) */
+  glNotice() { const el = $('glNotice'); el.textContent = 'Part of the scene cannot be drawn on this device. Tap for details.'; el.classList.remove('hidden'); this.glDetails(); }
+  glDetails() {
+    const g = this.app.glInfo(), el = $('glInfo');
+    el.textContent = `Graphics: ${g.renderer} · ${g.textureUnits} texture units · textures up to ${g.maxTextureSize} px · ${this.app.state.quality} quality`
+      + (g.errors.length ? ` · ${g.errors.length} error${g.errors.length > 1 ? 's' : ''}: ${g.errors.join(' ‖ ')}` : ' · no errors');
+    el.classList.toggle('bad', g.errors.length > 0);
+  }
   toast(msg, ms = 2600) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(this._toastT); this._toastT = setTimeout(() => el.classList.remove('show'), ms); }
 
   build() {
@@ -39,7 +47,8 @@ export class UI {
     $('btnRecenter').onclick = () => app.setLook(0, 0);
     $('selQuality').value = st.quality;
     $('selQuality').onchange = (e) => app.setQuality(e.target.value);
-    $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
+    $('btnHelp').onclick = () => { this.glDetails(); $('help').classList.toggle('hidden'); };
+    $('glNotice').onclick = () => { $('glNotice').classList.add('hidden'); this.glDetails(); $('help').classList.remove('hidden'); };
     $('btnHelpClose').onclick = () => $('help').classList.add('hidden');
     $('btnFull').onclick = () => this.fullscreen();
     $('btnExport').onclick = () => { app.exporter.openPanel(); };
@@ -77,7 +86,7 @@ export class UI {
     else if (k === '[') app.jumpAid(-1);
     else if (k === ']') app.jumpAid(1);
     else if (k === 's' || k === 'S') app.setSkipStops(!st.skipStops);
-    else if (k === '?') $('help').classList.toggle('hidden');
+    else if (k === '?') { this.glDetails(); $('help').classList.toggle('hidden'); }
     else if (k === 'Escape') { $('help').classList.add('hidden'); }
   }
 

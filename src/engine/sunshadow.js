@@ -13,6 +13,11 @@
 //    Built-in materials (Lambert/Standard) receive it through three.js; this module patches them so the
 //    sun is also gated by the terrain horizon and the sky light by sky visibility. Terrain, structure and
 //    water shaders sample the same maps through SUNSHADOW_GLSL.
+//
+// Texture units: WebGL2 guarantees only 16 per fragment shader, and phones and most desktop drivers offer
+// exactly that. The terrain shader also binds its tile, trail and sky textures, so the three maps of a region
+// (horizon for azimuth bins A and B, sky visibility) share ONE texture as three tiles side by side: two
+// samplers here instead of six. tools/verify.mjs fails any program that needs more than the guaranteed units.
 import * as THREE from 'three';
 import { TERRAIN_GLSL } from './terrain.js';
 
@@ -22,19 +27,21 @@ const R_EFF = 6371000 * K_REFR;
 
 // receiving side (ShaderMaterials of the engine); needs uSunDirW from SKY_GLSL
 export const SUNSHADOW_GLSL = /* glsl */`
-uniform sampler2D tHzA0; uniform sampler2D tHzB0; uniform sampler2D tHzA1; uniform sampler2D tHzB1;
-uniform sampler2D tSkyV0; uniform sampler2D tSkyV1;
+uniform sampler2D tHz0; uniform sampler2D tHz1; // per region: tiles [horizon bin, horizon bin, sky visibility] side by side
 uniform vec4 uHz0; uniform vec4 uHz1;   // x0, z0, size, valid
+uniform vec4 uHzT0; uniform vec4 uHzT1; // tile holding bin A, tile holding bin B, half a texel (tile uv), -
 uniform float uHzMix;                   // blend between azimuth bins A and B
 uniform float uHzOn;                    // 0 = off (night); fades 0..1 around sunrise (sky visibility)
 uniform sampler2D tSunShadow; uniform mat4 uSunShadowMat; uniform vec4 uSunShadowP; // texel, on, bias, -
 float baHzW(vec2 uv) { vec2 e = min(uv, 1.0 - uv); return clamp(min(e.x, e.y) * 16.0, 0.0, 1.0); }
+// region uv -> atlas uv of one tile (x kept half a texel inside the tile so filtering never reads its neighbour)
+vec2 baHzUv(vec2 u, float tile, float ht) { return vec2((clamp(u.x, ht, 1.0 - ht) + tile) / 3.0, u.y); }
 // elevation angle (rad) of the terrain horizon toward the sun at world xz, and the weight of valid data
 float baHorizon(vec2 p, out float w) {
   vec2 u0 = (p - uHz0.xy) / uHz0.z, u1 = (p - uHz1.xy) / uHz1.z;
   float w0 = uHz0.w * baHzW(u0), w1 = uHz1.w * baHzW(u1);
-  float h0 = mix(texture2D(tHzA0, u0).r, texture2D(tHzB0, u0).r, uHzMix);
-  float h1 = mix(texture2D(tHzA1, u1).r, texture2D(tHzB1, u1).r, uHzMix);
+  float h0 = mix(texture2D(tHz0, baHzUv(u0, uHzT0.x, uHzT0.z)).r, texture2D(tHz0, baHzUv(u0, uHzT0.y, uHzT0.z)).r, uHzMix);
+  float h1 = mix(texture2D(tHz1, baHzUv(u1, uHzT1.x, uHzT1.z)).r, texture2D(tHz1, baHzUv(u1, uHzT1.y, uHzT1.z)).r, uHzMix);
   w = max(w0, w1);
   return mix(h1, h0, w0);
 }
@@ -52,7 +59,7 @@ float baSkyVis(vec2 p) {
   if (uHzOn <= 0.0) return 1.0;
   vec2 u0 = (p - uHz0.xy) / uHz0.z, u1 = (p - uHz1.xy) / uHz1.z;
   float w0 = uHz0.w * baHzW(u0), w1 = uHz1.w * baHzW(u1);
-  float s = mix(mix(1.0, texture2D(tSkyV1, u1).r, w1), texture2D(tSkyV0, u0).r, w0);
+  float s = mix(mix(1.0, texture2D(tHz1, baHzUv(u1, 2.0, uHzT1.z)).r, w1), texture2D(tHz0, baHzUv(u0, 2.0, uHzT0.z)).r, w0);
   return mix(1.0, s, uHzOn);
 }
 float baUnpack(vec4 v) { return dot(v, vec4(255.0 / 256.0 / vec3(1.0, 256.0, 65536.0), 1.0 / 16777216.0)); }
@@ -121,9 +128,11 @@ void main() {
   gl_FragColor = vec4(acc / 8.0, 0.0, 0.0, 1.0);
 }`;
 
+const SKY_TILE = 2; // tiles 0 and 1 hold the two azimuth bins (whichever is free takes the next bin)
 function rt(n) {
-  const t = new THREE.WebGLRenderTarget(n, n, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
+  const t = new THREE.WebGLRenderTarget(3 * n, n, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, depthBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, generateMipmaps: false });
   t.texture.wrapS = t.texture.wrapT = THREE.ClampToEdgeWrapping;
+  t.scissorTest = true; // each pass draws (and clears) one tile
   return t;
 }
 
@@ -135,12 +144,11 @@ export class SunShadow {
     this.levels = [
       { n: fineN, size: 3072, grid: 512, march: [2.5, 1.13, 64], sky: [2.0, 1.45, 11] },
       { n: coarseN, size: 24576, grid: 2048, march: [30, 1.13, 52], sky: [24, 1.45, 9] },
-    ].map(l => ({ ...l, A: rt(l.n), B: rt(l.n), S: rt(l.n), binA: null, binB: null, key: null, skyKey: null, x0: 0, z0: 0 }));
+    ].map(l => ({ ...l, T: rt(l.n), A: 0, B: 1, binA: null, binB: null, key: null, skyKey: null, x0: 0, z0: 0 })); // A, B: tile of each bin
     this.uniforms = {
-      tHzA0: { value: this.levels[0].A.texture }, tHzB0: { value: this.levels[0].B.texture },
-      tHzA1: { value: this.levels[1].A.texture }, tHzB1: { value: this.levels[1].B.texture },
-      tSkyV0: { value: this.levels[0].S.texture }, tSkyV1: { value: this.levels[1].S.texture },
+      tHz0: { value: this.levels[0].T.texture }, tHz1: { value: this.levels[1].T.texture },
       uHz0: { value: new THREE.Vector4(0, 0, 1, 0) }, uHz1: { value: new THREE.Vector4(0, 0, 1, 0) },
+      uHzT0: { value: new THREE.Vector4(0, 1, 0.5 / this.levels[0].n, 0) }, uHzT1: { value: new THREE.Vector4(0, 1, 0.5 / this.levels[1].n, 0) },
       uHzMix: { value: 0 }, uHzOn: { value: 0 },
       tSunShadow: { value: null }, uSunShadowMat: { value: new THREE.Matrix4() }, uSunShadowP: { value: new THREE.Vector4(1 / 2048, 0, -0.0004, 0) },
     };
@@ -158,18 +166,19 @@ export class SunShadow {
     this.passes = 0;
   }
 
-  _render(mat, target) {
-    const r = this.renderer, prev = r.getRenderTarget();
-    this.quad.material = mat; r.setRenderTarget(target); r.render(this.scene, this.cam); r.setRenderTarget(prev);
+  _render(mat, L, tile) {
+    const r = this.renderer, prev = r.getRenderTarget(), T = L.T;
+    T.viewport.set(tile * L.n, 0, L.n, L.n); T.scissor.set(tile * L.n, 0, L.n, L.n);
+    this.quad.material = mat; r.setRenderTarget(T); r.render(this.scene, this.cam); r.setRenderTarget(prev);
     this.passes++;
   }
-  _hz(li, bin, target) {
+  _hz(li, bin, tile) {
     const L = this.levels[li], m = li === 0 ? this.hzMat : this.hzMatC;
     const a = bin * AZ_BIN * Math.PI / 180; // grid azimuth: +x east, -z north
     m.uniforms.uDir.value.set(Math.sin(a), -Math.cos(a));
     m.uniforms.uRegion.value.set(L.x0, L.z0, L.size, L.n);
     m.uniforms.uMarch.value.set(...L.march);
-    this._render(m, target);
+    this._render(m, L, tile);
   }
 
   /** centre: {x,z} (runner); sunDir world unit vector; on: 0..1 strength (0 = off); tileGen changes when blocks load */
@@ -186,18 +195,17 @@ export class SunShadow {
       if (L.skyKey !== key) {
         const m = li === 0 ? this.skyMat : this.skyMatC;
         m.uniforms.uRegion.value.set(L.x0, L.z0, L.size, L.n); m.uniforms.uMarch.value.set(...L.sky);
-        this._render(m, L.S); L.skyKey = key;
+        this._render(m, L, SKY_TILE); L.skyKey = key;
       }
-      // keep bins (b0, b0+1) in A, B; reuse a texture when the sun moves by one bin
+      // keep bins (b0, b0+1) in tiles A, B; reuse a tile when the sun moves by one bin
       if (L.binA !== b0 || L.binB !== b0 + 1) {
         if (L.binB === b0) { [L.A, L.B] = [L.B, L.A]; L.binA = b0; L.binB = null; }
         else if (L.binA === b0 + 1) { [L.A, L.B] = [L.B, L.A]; L.binB = b0 + 1; L.binA = null; }
         if (L.binA !== b0) { this._hz(li, b0, L.A); L.binA = b0; }
         if (L.binB !== b0 + 1) { this._hz(li, b0 + 1, L.B); L.binB = b0 + 1; }
       }
-      const tex = li === 0 ? ['tHzA0', 'tHzB0', 'uHz0'] : ['tHzA1', 'tHzB1', 'uHz1'];
-      U[tex[0]].value = L.A.texture; U[tex[1]].value = L.B.texture;
-      U[tex[2]].value.set(L.x0, L.z0, L.size, 1);
+      const T = li === 0 ? U.uHzT0.value : U.uHzT1.value; T.x = L.A; T.y = L.B;
+      (li === 0 ? U.uHz0 : U.uHz1).value.set(L.x0, L.z0, L.size, 1);
     });
     U.uHzMix.value = mix;
   }
@@ -235,7 +243,7 @@ export function patchBuiltinMaterials(uniforms) {
     if (!patchedUniforms || this.isShaderMaterial) return;
     const fs = shader.fragmentShader;
     if (!fs.includes('#include <lights_fragment_begin>') || !shader.vertexShader.includes('#include <project_vertex>')) return;
-    for (const k of ['tHzA0', 'tHzB0', 'tHzA1', 'tHzB1', 'tSkyV0', 'tSkyV1', 'uHz0', 'uHz1', 'uHzMix', 'uHzOn', 'uSunDirW']) if (patchedUniforms[k]) shader.uniforms[k] = patchedUniforms[k];
+    for (const k of ['tHz0', 'tHz1', 'uHz0', 'uHz1', 'uHzT0', 'uHzT1', 'uHzMix', 'uHzOn', 'uSunDirW']) if (patchedUniforms[k]) shader.uniforms[k] = patchedUniforms[k];
     shader.vertexShader = VS_DECL + shader.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n' + VS_CODE);
     const decl = VS_DECL + 'uniform vec3 uSunDirW;\n' + SUNSHADOW_GLSL.split('float baUnpack')[0];
     const lights = THREE.ShaderChunk.lights_fragment_begin

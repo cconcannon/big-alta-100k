@@ -89,6 +89,17 @@ class App {
     const QC = QUALITY[this.state.quality]; this.qc = QC;
     r.shadowMap.enabled = QC.shadowMap > 0; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
     this.renderer = r;
+    // A shader that the graphics driver rejects just leaves its objects out of the picture (no ground, no trees).
+    // Keep what the driver said, warn on the page and list it in the Help panel, so a screenshot is enough to
+    // diagnose a device this was never run on.
+    this.glErrors = [];
+    const glFail = (msg) => { if (this.glErrors.length < 8) this.glErrors.push(msg); this.ui.glNotice(); };
+    r.debug.onShaderError = (gl, program, vs, fs) => {
+      const log = [gl.getProgramInfoLog(program), gl.getShaderInfoLog(vs), gl.getShaderInfoLog(fs)].map(s => (s || '').trim()).filter(Boolean).join(' | ') || 'no log';
+      console.error('THREE.WebGLProgram: shader error: ' + log);
+      glFail(log.replace(/\s+/g, ' ').slice(0, 280));
+    };
+    canvas.addEventListener('webglcontextlost', () => glFail('The graphics context was lost (usually graphics memory ran out). Reload, or choose a lower quality.'));
     this.post = new PostFX(r, QC.msaa, QC.bloomLevels);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.15, 400000);
@@ -402,9 +413,19 @@ class App {
     }
   }
 
+  /** what the graphics driver offers, and anything it rejected (Help panel, tests) */
+  glInfo() {
+    const gl = this.renderer.getContext(), ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return {
+      renderer: (ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER),
+      textureUnits: gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS), maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE),
+      floatLinear: !!gl.getExtension('OES_texture_float_linear'), contextLost: gl.isContextLost(), errors: this.glErrors.slice(),
+    };
+  }
   getState() {
     const i = this.info || {}; const r = this.renderer.info;
     return {
+      gl: this.glInfo(),
       t: this.state.t, playing: this.state.playing, speed: this.state.speed, camera: this.state.mode, light: this.state.light,
       distance: i.d, lat: i.lat, lon: i.lon, world: i.p ? { x: i.p.x, y: i.ry, z: i.p.z } : null, trackY: i.p?.y,
       sunAlt: i.sky?.sunAlt, sunAz: i.sky?.sunAz, phase: i.sky ? twilightPhase(i.sky.sunAlt) : null, exposure: i.L?.exposure,
