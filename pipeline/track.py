@@ -375,6 +375,8 @@ def build_course():
     fx, fz = regularise_match(px, pz, mx, mz, seg, u, dirn, lines)
     # smooth lightly to remove junction kinks
     fx = gaussian_filter1d(fx, 1.0, mode="nearest"); fz = gaussian_filter1d(fz, 1.0, mode="nearest")
+    # stops: hold the runner still at aid stations (the GPS knot there is replaced by a clean line)
+    fx, fz = hold_stops(d, fx, fz, dist, np.array([1 if v else 0 for v in st["moving"]]))
     # 3) manual position overrides (e.g. GPS wander) from overrides.py
     fx, fz = overrides.apply_position_overrides(d, fx, fz)
     fx, fz = overrides.apply_approved_lines(d, fx, fz)
@@ -444,7 +446,134 @@ def build_course():
     return dict(d=d, x=fx, z=fz, y=y, surf=surf, raw=(px, pz))
 
 
-STAIR_GRADE = 0.33   # sustained single-track grade (over 20 m) above which Marin trails are built as steps
+STOP_MIN_S = 45        # same definition as Course.computeStops (src/engine/course.js)
+STOP_MERGE_M = 30
+STOP_R = 12.0          # m: the line within this radius of the standing point is replaced
+STOP_SHUFFLE = 0.15    # m of line per 2 m node of distance recorded while stopped (keeps the node
+                       # headings defined after the dm rounding of course.json; the runner moves
+                       # only while the watch's distance advances)
+STOP_RETIME_M = 80.0  # m: longest stretch of line re-timed on either side
+STOP_RATIO = 1.3      # allowed ground speed / watch speed on the legs
+STOP_FROZEN_M = 10400  # km 0-10.4 is signed off: never touched
+
+
+def compute_stops(moving, dist, min_s=STOP_MIN_S, merge_m=STOP_MERGE_M):
+    """Port of Course.computeStops: not-moving runs of >= min_s seconds, merged within merge_m metres.
+    Returns [(t0, t1)] with t1 exclusive."""
+    runs = []; a = -1
+    for i in range(len(moving) + 1):
+        still = i < len(moving) and moving[i] < 0.5
+        if still and a < 0:
+            a = i
+        elif not still and a >= 0:
+            runs.append([a, i]); a = -1
+    stops = []
+    for r in runs:
+        if r[1] - r[0] < min_s:
+            continue
+        if stops and abs(dist[r[0]] - dist[stops[-1][1] - 1]) <= merge_m:
+            stops[-1][1] = r[1]
+        else:
+            stops.append([r[0], r[1]])
+    return [tuple(s) for s in stops]
+
+
+def _hermite(p0, m0, p1, m1, n=200):
+    s = np.linspace(0, 1, n)[:, None]
+    h00 = 2 * s**3 - 3 * s**2 + 1; h10 = s**3 - 2 * s**2 + s; h01 = -2 * s**3 + 3 * s**2; h11 = s**3 - s**2
+    return h00 * p0 + h10 * m0 + h01 * p1 + h11 * m1
+
+
+def _arclen(P):
+    return np.concatenate([[0], np.cumsum(np.hypot(*np.diff(P, axis=0).T))])
+
+
+def hold_stops(d, x, z, dist, moving, log_fn=log):
+    """At each stop the watch keeps logging GPS wander (and a few metres of distance) while the runner
+    stands, which ties the 2 m line into a knot. Per stop: the standing point S is the median of the
+    runtime positions over the stop's seconds; the line from where it last enters a STOP_R ball around
+    S (dA) to where it finally leaves it (dB) is replaced by two Hermite legs (course tangents at the
+    ball, a straight through-direction at S) joined by a short straight 'shuffle' of STOP_SHUFFLE m per
+    node over the distance recorded while stopped. The d grid and d(t) are untouched; only x, z(d)
+    inside [dA, dB] change, re-spaced so arc length is linear in d on each leg. An out-and-back to the
+    station (the line leaves the ball heading back the way it came) turns at S."""
+    x = x.copy(); z = z.copy()
+    out = []
+    for t0, t1 in compute_stops(moving, dist):
+        ds0, ds1 = float(dist[t0]), float(dist[t1 - 1])
+        if ds0 < STOP_FROZEN_M + 2 * STOP_R:
+            continue
+        tt = np.arange(t0, t1)
+        rx = np.interp(dist[tt], d, x); rz = np.interp(dist[tt], d, z)
+        S = np.array([np.median(rx), np.median(rz)])
+        r = np.hypot(x - S[0], z - S[1])
+        i0 = int(np.searchsorted(d, ds0)); i1 = int(np.searchsorted(d, ds1))
+        a = i0
+        while a > 0 and r[a] < STOP_R:
+            a -= 1
+        b = min(len(d) - 1, i1)
+        while b < len(d) - 1 and r[b] < STOP_R:
+            b += 1
+        A = np.array([x[a], z[a]]); B = np.array([x[b], z[b]])
+        tA = np.array([x[a] - x[a - 3], z[a] - z[a - 3]]); tA /= np.hypot(*tA) + 1e-9
+        tB = np.array([x[b + 3] - x[b], z[b + 3] - z[b]]); tB /= np.hypot(*tB) + 1e-9
+        turn = float(tA @ tB) < -0.5   # out-and-back: leaves the ball heading back the way it came
+        u_in = S - A; u_in /= np.hypot(*u_in) + 1e-9
+        if turn:
+            u = u_in; u_out = -u_in
+        else:
+            u = B - A; u /= np.hypot(*u) + 1e-9; u_out = u
+        k = max(1, int(round((ds1 - ds0) / DS)))
+        h = STOP_SHUFFLE * k
+        S1 = S - 0.5 * h * u; S2 = S + 0.5 * h * u
+        if turn:
+            S1, S2 = S, S + h * u   # shuffle on into the tip, then turn back
+        L1 = _hermite(A, tA * np.hypot(*(S1 - A)), S1, u * np.hypot(*(S1 - A)))
+        L2 = _hermite(S2, u_out * np.hypot(*(B - S2)), B, tB * np.hypot(*(B - S2)))
+        # the new legs are shorter (knot cut out) or longer than the distance the watch logged over them;
+        # spread that difference over up to STOP_RETIME_M m of the original line beyond the ball, so the
+        # runner's ground speed stays within STOP_RATIO of the watch's (the line there keeps its shape)
+        x0 = x.copy(); z0 = z.copy()
+        def leg_ratio(e, inbound):
+            if inbound:
+                g = _arclen(L1)[-1] + _arclen(np.stack([x0[a - e:a + 1], z0[a - e:a + 1]], 1))[-1]
+                return g / max(1e-6, ds0 - d[a - e])
+            g = _arclen(L2)[-1] + _arclen(np.stack([x0[b:b + e + 1], z0[b:b + e + 1]], 1))[-1]
+            return g / max(1e-6, d[b + e] - ds1)
+        ext = []
+        for inbound in (True, False):
+            e = 0
+            lim = (a - 3) if inbound else (len(d) - 4 - b)
+            while e < min(lim, int(STOP_RETIME_M / DS)) and not (1 / STOP_RATIO <= leg_ratio(e, inbound) <= STOP_RATIO):
+                e += 1
+            ext.append(e)
+        ea, eb = ext
+        W1 = np.concatenate([np.stack([x0[a - ea:a], z0[a - ea:a]], 1), L1])
+        W2 = np.concatenate([L2, np.stack([x0[b + 1:b + eb + 1], z0[b + 1:b + eb + 1]], 1)])
+        c1 = _arclen(W1); c2 = _arclen(W2)
+        aa, bb = a - ea, b + eb
+        # arc length along the new line as a function of d: leg 1, shuffle, leg 2
+        kd = [d[aa], ds0, ds1, d[bb]]; ks = [0.0, c1[-1], c1[-1] + h, c1[-1] + h + c2[-1]]
+        for i in range(aa + 1, bb):
+            sv = np.interp(d[i], kd, ks)
+            if sv <= c1[-1]:
+                x[i] = np.interp(sv, c1, W1[:, 0]); z[i] = np.interp(sv, c1, W1[:, 1])
+            elif sv <= c1[-1] + h:
+                f = (sv - c1[-1]) / max(h, 1e-9); P = S1 + (S2 - S1) * f; x[i], z[i] = P
+            else:
+                sv2 = sv - c1[-1] - h
+                x[i] = np.interp(sv2, c2, W2[:, 0]); z[i] = np.interp(sv2, c2, W2[:, 1])
+        out.append(dict(t0=int(t0), t1=int(t1), d0=ds0, d1=ds1, dA=float(d[a]), dB=float(d[b]),
+                        d_retime=[float(d[aa]), float(d[bb])], S=[float(S[0]), float(S[1])], turn=bool(turn),
+                        speed_in=float(c1[-1] / max(1e-6, ds0 - d[aa])), speed_out=float(c2[-1] / max(1e-6, d[bb] - ds1))))
+        log_fn(f"stop t {t0}-{t1} km {ds0/1000:.2f}: line replaced over d {d[a]:.0f}-{d[b]:.0f}, re-timed over "
+               f"{d[aa]:.0f}-{d[bb]:.0f}{' (out-and-back turn)' if turn else ''}, ground/watch speed in "
+               f"{out[-1]['speed_in']:.2f} out {out[-1]['speed_out']:.2f}")
+    hold_stops.last = out
+    return x, z
+
+
+STAIR_GRADE = 0.33  # sustained single-track grade (over 20 m) above which Marin trails are built as steps
 STAIR_MIN_LEN = 16.0
 
 
