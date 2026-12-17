@@ -454,6 +454,8 @@ STOP_SHUFFLE = 0.15    # m of line per 2 m node of distance recorded while stopp
                        # only while the watch's distance advances)
 STOP_RETIME_M = 80.0  # m: longest stretch of line re-timed on either side
 STOP_RATIO = 1.3      # allowed ground speed / watch speed on the legs
+STOP_TURN_D = 8.0     # m of distance before an out-and-back stop at which the runner turns at the tip
+STOP_TURN_P = 1.0     # m stepped back out from the tip after the turn
 STOP_FROZEN_M = 10400  # km 0-10.4 is signed off: never touched
 
 
@@ -527,8 +529,14 @@ def hold_stops(d, x, z, dist, moving, log_fn=log):
         h = STOP_SHUFFLE * k
         S1 = S - 0.5 * h * u; S2 = S + 0.5 * h * u
         if turn:
-            S1, S2 = S, S + h * u   # shuffle on into the tip, then turn back
-        L1 = _hermite(A, tA * np.hypot(*(S1 - A)), S1, u * np.hypot(*(S1 - A)))
+            # turn at the tip S STOP_TURN_D m of distance before the stop, then step STOP_TURN_P m back out, so
+            # every node within the +-6 m heading window of the standing point lies on the way out: the runner
+            # stands facing the way they leave
+            S1 = S + STOP_TURN_P * u_out; S2 = S1 + h * u_out
+            L1 = _hermite(A, tA * np.hypot(*(S - A)), S, u * np.hypot(*(S - A)))
+            L1 = np.concatenate([L1, (S + np.linspace(0, 1, 6)[1:, None] * (S1 - S))])
+        else:
+            L1 = _hermite(A, tA * np.hypot(*(S1 - A)), S1, u * np.hypot(*(S1 - A)))
         L2 = _hermite(S2, u_out * np.hypot(*(B - S2)), B, tB * np.hypot(*(B - S2)))
         # the new legs are shorter (knot cut out) or longer than the distance the watch logged over them;
         # spread that difference over up to STOP_RETIME_M m of the original line beyond the ball, so the
@@ -554,6 +562,8 @@ def hold_stops(d, x, z, dist, moving, log_fn=log):
         aa, bb = a - ea, b + eb
         # arc length along the new line as a function of d: leg 1, shuffle, leg 2
         kd = [d[aa], ds0, ds1, d[bb]]; ks = [0.0, c1[-1], c1[-1] + h, c1[-1] + h + c2[-1]]
+        if turn:
+            kd.insert(1, ds0 - STOP_TURN_D); ks.insert(1, c1[-1] - STOP_TURN_P)
         for i in range(aa + 1, bb):
             sv = np.interp(d[i], kd, ks)
             if sv <= c1[-1]:
