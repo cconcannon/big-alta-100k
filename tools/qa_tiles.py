@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import numpy as np
 from PIL import Image, ImageDraw
+from qa_img import save_jpeg
 from scipy.ndimage import median_filter, zoom as ndzoom, gaussian_filter
 from common import OUT, NEAR_BLOCK, NEAR_HRES, NEAR_CRES, MID_BLOCK, MID_HRES, MID_CRES, FAR_X0, FAR_Z0, FAR_SIZE, FAR_HRES, FAR_CRES, H_SCALE, H_OFFSET, block_bounds
 
@@ -245,7 +246,7 @@ def main():
     d = ImageDraw.Draw(mos)
     for (ix, iz), nm in near.items():
         d.text(((ix - gx0) * 256 + 3, (iz - gz0) * 256 + 3), nm[5:], fill=(255, 255, 0))
-    mos.save(QA / "near_mosaic.jpg", quality=80)
+    save_jpeg(mos, QA / "near_mosaic.jpg", 80)
     # near vs mid at the same scale (8 m/px)
     midm = Image.new("RGB", (W, H), (0, 0, 0))
     X0, Z0 = gx0 * NEAR_BLOCK, gz0 * NEAR_BLOCK
@@ -260,7 +261,7 @@ def main():
     trip = Image.new("RGB", (W * 3, H))
     trip.paste(mos, (0, 0)); trip.paste(midm, (W, 0)); trip.paste(Image.fromarray(diff), (2 * W, 0))
     trip = trip.resize((trip.width // 2, trip.height // 2), Image.BOX)
-    trip.save(QA / "near_vs_mid.jpg", quality=78)
+    save_jpeg(trip, QA / "near_vs_mid.jpg", 78)
     # mid mosaic over far at 64 m/px
     mx_ = [k[0] for k in mid]; mz_ = [k[1] for k in mid]
     MX0, MZ0 = (min(mx_) - 1) * MID_BLOCK, (min(mz_) - 1) * MID_BLOCK
@@ -273,7 +274,7 @@ def main():
         bx0, bz0, _, _ = block_bounds(MID_BLOCK, mx, mz)
         mm.paste(Image.open(TD / f"{nm}.c.jpg").convert("RGB").resize((256, 256), Image.BOX), (int((bx0 - MX0) / 64), int((bz0 - MZ0) / 64)))
     pair = Image.new("RGB", (MW * 2, MH)); pair.paste(mm, (0, 0)); pair.paste(fc, (MW, 0))
-    pair.save(QA / "mid_mosaic.jpg", quality=80)
+    save_jpeg(pair, QA / "mid_mosaic.jpg", 80)
     # heights
     hm = np.zeros((H, W, 3), np.uint8)
     for (ix, iz), nm in near.items():
@@ -285,7 +286,7 @@ def main():
         sp = (np.abs(near_h[nm] - median_filter(near_h[nm], 3)) > 3.0)[:-1, :-1].reshape(256, 4, 256, 4).any((1, 3))
         rgb[sp] = (255, 0, 255)
         hm[(iz - gz0) * 256:(iz - gz0 + 1) * 256, (ix - gx0) * 256:(ix - gx0 + 1) * 256] = rgb
-    Image.fromarray(hm).save(QA / "heights_mosaic.jpg", quality=80)
+    save_jpeg(Image.fromarray(hm), QA / "heights_mosaic.jpg", 80)
     # water: every block with some water, colour with the water-surface outline (cyan) and the
     # lidar/WorldCover water area tinted; 8 per sheet row
     from scipy.ndimage import binary_erosion
@@ -301,7 +302,7 @@ def main():
         c[binary_dilation(edge)] = (0, 255, 255)
         im = Image.fromarray(c); ImageDraw.Draw(im).text((4, 4), nm, fill=(255, 255, 0))
         sheet.paste(im, ((k % cols) * S, (k // cols) * S))
-    sheet.save(QA / "water_blocks.jpg", quality=72)
+    save_jpeg(sheet, QA / "water_blocks.jpg", 72)
     print("sheets in", QA)
 
 

@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "pipeline"))
 import numpy as np
 from PIL import Image, ImageDraw
+from qa_img import save_jpeg
 from scipy.ndimage import median_filter, gaussian_filter1d
 from scipy.spatial import cKDTree
 from common import OUT, RAW, MID_BLOCK, block_bounds, world_to_ll
@@ -259,7 +260,7 @@ def draw_overview(c, bins):
     yy = 10
     for k, v in FLAG_COL.items():
         d.rectangle([10, yy, 24, yy + 10], fill=v); d.text((30, yy - 1), k, fill=(255, 255, 255)); yy += 16
-    img.save(QA / "track_overview.jpg", quality=82)
+    save_jpeg(img, QA / "track_overview.jpg", 82)
 
 
 def draw_profile(D, Y, a_dev, g_line, g_dev, cs3, off, seg, bins):
@@ -304,7 +305,7 @@ def draw_profile(D, Y, a_dev, g_line, g_dev, cs3, off, seg, bins):
         d.text((50, oy + 222), "grade %: red final line (+-10 m), blue device grade_smooth (-40..40)", fill=(0, 0, 0))
         d.text((50, oy + 352), "natural cross-slope % at +-3 m (0..100)", fill=(0, 0, 0))
         d.text((50, oy + 432), "raw GPS to final line offset m (0..30); magenta ticks = unmatched", fill=(0, 0, 0))
-    img.save(QA / "track_profile.jpg", quality=85)
+    save_jpeg(img, QA / "track_profile.jpg", 85)
 
 
 if __name__ == "__main__":
