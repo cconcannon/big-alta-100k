@@ -101,7 +101,11 @@ export class CameraRig {
       const sf = this.smoothFrame(t, speed, Math.max(0.6, 0.35 * s));
       // stops and finish: hold the heading of the approach (GPS wander while standing must not turn the view)
       const hold = this.hold(t, s);
-      if (hold.w > 0) { const g = this.smoothFrame(hold.tRef, speed, Math.max(0.6, 0.35 * s)); [sf.fx, sf.fz] = slerpDir(sf.fx, sf.fz, g.fx, g.fz, hold.w); }
+      if (hold.w > 0) {
+        const sg = Math.max(0.6, 0.35 * s), A = this.smoothFrame(hold.tA, speed, sg), B = hold.u > 0 ? this.smoothFrame(hold.tB, speed, sg) : A;
+        const [gx, gz] = slerpDir(A.fx, A.fz, B.fx, B.fz, hold.u);
+        [sf.fx, sf.fz] = slerpDir(sf.fx, sf.fz, gx, gz, hold.w);
+      }
       let y = runnerY + this.eye;
       // head bob only near real time (at 5x the step rate is ~14 Hz, which reads as vibration), none when standing
       const bob = smooth(4, 1.5, s) * (1 - idle);
@@ -137,9 +141,13 @@ export class CameraRig {
       const sf = this.smoothFrame(t, speed, 0.6 * s);
       [hx, hz] = slerpDir(hx, hz, sf.fx, sf.fz, wS);
     }
-    // aid-station stops and the finish: hold the heading the runner arrived with (see hold())
+    // aid-station stops and the finish: hold the arrival heading, pan to the departure heading (see hold())
     const hold = this.hold(t, s);
-    if (hold.w > 0) { const g = this.heading(hold.tRef, speed, dist); [hx, hz] = slerpDir(hx, hz, g.x, g.z, hold.w); }
+    if (hold.w > 0) {
+      const A = this.heading(hold.tA, speed, dist), B = hold.u > 0 ? this.heading(hold.tB, speed, dist) : A;
+      const [gx, gz] = slerpDir(A.x, A.z, B.x, B.z, hold.u);
+      [hx, hz] = slerpDir(hx, hz, gx, gz, hold.w);
+    }
     const chord = dist;
     let horiz = dist;
     // canopy: how much the corridor rule applies (cover at the runner and at the anchor)
@@ -227,21 +235,24 @@ export class CameraRig {
     const [x, z] = meanDir(v); return { x, z };
   }
 
-  /** Stops and finish: weight (0..1) of the held view and the race time whose heading is held. The held
-   *  heading is the one at 2 s before arrival (the runner still moving), so GPS wander while standing
-   *  cannot turn the view; it ramps in over the last seconds of the approach and out after leaving
-   *  (max(3 s, 1.2 s of wall time) of race time each way). Pure in t. */
+  /** Stops and finish: weight (0..1) of the held view, the race times whose headings are held (tA: 2 s
+   *  before arrival, the runner still moving; tB: 2 s after leaving) and u (0..1), how far the held view
+   *  has turned from the arrival heading to the departure heading. GPS wander while standing cannot turn
+   *  the view: it holds the arrival heading, then pans to the departure heading over the last 30 % of the
+   *  stop, so leaving in another direction (Muir Beach: back the way the runner came) is a slow pan, not a
+   *  whip. Ramps in over the approach and out after leaving, max(4 s, 2 s of wall time) of race time. */
   hold(t, speed) {
-    const c = this.course, R = Math.max(3, 1.2 * Math.max(1, speed));
+    const c = this.course, R = Math.max(4, 2.0 * Math.max(1, speed));
     const list = (c.stops || []).map(st => [st.t0, st.t1]);
     list.push([c.duration - 0.5, Infinity]);
-    let best = { w: 0, tRef: t };
+    let best = { w: 0, tA: t, tB: t, u: 0 };
     for (const [t0, t1] of list) {
       let w = 0;
       if (t >= t0 && t <= t1) w = 1;
       else if (t < t0 && t > t0 - R) w = smooth(t0 - R, t0, t);
       else if (t > t1 && t < t1 + R) w = smooth(t1 + R, t1, t);
-      if (w > best.w) best = { w, tRef: t0 - 2 };
+      const u = Number.isFinite(t1) ? smooth(t0 + 0.7 * (t1 - t0), t1, t) : 0;
+      if (w > best.w) best = { w, tA: t0 - 2, tB: Number.isFinite(t1) ? t1 + 2 : t0 - 2, u };
     }
     return best;
   }
