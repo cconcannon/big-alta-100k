@@ -16,16 +16,18 @@ select.pill { appearance: none; padding-right: 12px; }
 select.pill option, .panel select option { background: #16181c; color: var(--ink); }
 #topbar { position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; gap: 10px; background: linear-gradient(rgba(7,8,10,0.55), rgba(7,8,10,0)); pointer-events: none; }
 #topbar > * { pointer-events: auto; }
-.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.brand { display: flex; align-items: baseline; gap: 10px; min-width: 0; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; backdrop-filter: blur(10px); }
+/* the stats panel's legibility: the segment title sits on the same dark glass, so it reads over bright sky and sunlit ground */
 .brand .title { text-shadow: 0 1px 3px rgba(0,0,0,0.6); font-weight: 650; font-size: 16px; letter-spacing: 0.02em; white-space: nowrap; }
-.brand .sub { text-shadow: 0 1px 3px rgba(0,0,0,0.6); color: var(--ink2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand .sub { text-shadow: 0 1px 3px rgba(0,0,0,0.6); color: var(--ink); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 #hud { position: absolute; top: 56px; left: 14px; width: 248px; padding: 12px 14px 10px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; backdrop-filter: blur(10px); font-variant-numeric: tabular-nums; }
 #hud.hidden, #compass.hidden { display: none; }
 .clock { font-size: 30px; font-weight: 600; letter-spacing: 0.01em; line-height: 1; }
 .clock .ampm { font-size: 12px; color: var(--ink2); margin-left: 6px; letter-spacing: 0.12em; font-weight: 500; }
 .place { margin-top: 8px; font-size: 15px; font-weight: 600; }
-.trail { font-size: 12px; color: var(--ink2); min-height: 15px; }
+.trail { font-size: 12px; color: var(--ink2); min-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.place { overflow-wrap: anywhere; }
 .stats { margin: 10px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
 .stats div { min-width: 0; }
 .stats .wide { grid-column: 1 / -1; }
