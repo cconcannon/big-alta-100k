@@ -28,8 +28,9 @@ def http_get(url, path=None, timeout=120, tries=6):
             data = r.content
             if path:
                 Path(path).parent.mkdir(parents=True, exist_ok=True)
-                Path(str(path) + ".part").write_bytes(data)
-                os.replace(str(path) + ".part", path)
+                part = f"{path}.{os.getpid()}.part"   # per-process temp name: parallel builds share this cache
+                Path(part).write_bytes(data)
+                os.replace(part, path)
             return data
         except Exception as ex:
             wait = 5 * (k + 1)
@@ -47,10 +48,11 @@ def download(url, name):
             if r.status_code == 404:
                 return None
             r.raise_for_status()
-            with open(str(p) + ".part", "wb") as f:
+            part = f"{p}.{os.getpid()}.part"   # per-process temp name: parallel builds share this cache
+            with open(part, "wb") as f:
                 for chunk in r.iter_content(1 << 20):
                     f.write(chunk)
-        os.replace(str(p) + ".part", p)
+        os.replace(part, p)
     return p
 
 
@@ -205,7 +207,9 @@ def naip_grid(x0, z0, x1, z1, nx, nz):
                 r = SESSION.get(url, timeout=180)
                 if r.status_code == 200 and r.headers.get("content-type", "").startswith("image"):
                     p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_bytes(r.content)
+                    part = f"{p}.{os.getpid()}.part"
+                    Path(part).write_bytes(r.content)
+                    os.replace(part, p)
                     break
                 log("NAIP status", r.status_code, r.text[:120])
             except Exception as ex:
