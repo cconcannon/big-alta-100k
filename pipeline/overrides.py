@@ -38,6 +38,13 @@ MANUAL_POSITION_SPANS = []
 # Surface overrides: force a surface code over a distance range ('p','f','s','t','b').
 MANUAL_SURFACE_SPANS = []
 
+# Per-stretch override files, one owner each so parallel edits never collide.
+import manual_south, manual_north  # noqa: E402
+for _m in (manual_south, manual_north):
+    MANUAL_ELEVATION_SPANS += _m.ELEVATION_SPANS
+    MANUAL_POSITION_SPANS += _m.POSITION_SPANS
+    MANUAL_SURFACE_SPANS += _m.SURFACE_SPANS
+
 
 GULLY_MAX_LEN = 30.0   # m: widest dip treated as a crossing
 GULLY_MIN_DEPTH = 1.0  # m: shallower dips are left to the smoothing
