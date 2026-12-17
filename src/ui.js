@@ -229,8 +229,12 @@ export class UI {
     const tb = (gb + 0.32 + 360) % 360;
     $('hHeading').textContent = `${Math.round(tb)}° ${COMPASS[Math.round(tb / 22.5) % 16]}`;
     document.querySelector('#compass .ring').style.transform = `rotate(${-tb}deg)`;
-    $('hPlace').textContent = (i.finished ? app.finish.name : '') || app.landmarks.placeAt(i.d / 1000) || (i.stop ? i.stop.name : '') || i.seg?.name || '';
-    $('hTrail').textContent = c.trailName(i.d) || '';
+    // place line: where the runner is (segment places, aid station, finish); second line: the mapped trail.
+    // The segment name is already in the top bar, so it is only the last fallback (then without a trail line).
+    const trail = c.trailName(i.d) || '';
+    const place = (i.finished ? app.finish.name : '') || app.landmarks.placeAt(i.d / 1000) || (i.stop ? i.stop.name : '') || trail || i.seg?.name || '';
+    $('hPlace').textContent = place;
+    $('hTrail').textContent = trail === place ? '' : trail;
     const fps = app.fpsAcc?.fps || 0;
     $('hPerf').textContent = `${fps ? fps.toFixed(0) + ' fps · ' : ''}${app.state.quality} · ${Math.round((app.resScale ?? 1) * 100)}% res`;
     $('hNote').textContent = app.state.light === 'day' ? 'Daylight inspection mode: lighting is not race-accurate' : '';
