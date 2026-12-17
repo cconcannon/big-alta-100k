@@ -82,15 +82,33 @@ def water_mask(x0, z0, x1, z1, nx, nz, h, lidar_ok=None):
         if not r.any():
             continue
         if f["subtype"] in ("lake", "pond", "reservoir", "water") and f["class"] not in ("bay", "strait"):
-            vals = hh[r]
-            lv = float(np.percentile(vals, 30)) if vals.size else SEA_LEVEL
-            level[r] = max(lv, SEA_LEVEL)
+            lv = lake_level(f["id"], to_world_geom(g))
+            level[r] = lv
             inland |= r
             m |= r
         else:
             m |= r & (hh < 3.0) & ~lidar_ok
     m |= np.isnan(h)
     return m, level, inland
+
+
+_LAKE_LEVELS = {}
+
+
+def lake_level(fid, gw):
+    """Water level of an inland water polygon: 30th percentile of the DEM over the whole polygon at
+    4 m (lidar is hydro-flattened, so this is the flat water surface), the same for every block the
+    polygon touches (it used to be computed from the block's own pixels, which differed per block)."""
+    if fid in _LAKE_LEVELS:
+        return _LAKE_LEVELS[fid]
+    bx0, bz0, bx1, bz1 = gw.bounds
+    nx = int(min(1500, max(4, (bx1 - bx0) / 4))); nz = int(min(1500, max(4, (bz1 - bz0) / 4)))
+    hh = dem_grid(bx0, bz0, bx1, bz1, nx, nz, use_lidar=False)   # 3DEP 10 m is hydro-flattened too; no lidar downloads, cache-independent
+    r = rasterize_world([(gw, 1)], bx0, bz0, bx1, bz1, nx, nz).astype(bool)
+    vals = hh[r & ~np.isnan(hh)]
+    lv = max(float(np.percentile(vals, 30)), SEA_LEVEL) if vals.size else SEA_LEVEL
+    _LAKE_LEVELS[fid] = lv
+    return lv
 
 
 def apply_water(h, m, level):
@@ -116,6 +134,8 @@ def course_dense(course, x0, z0, x1, z1, pad=40.0, step=0.5):
     out["surf"] = np.array(list(S))[si]
     span = np.zeros(len(d), bool)
     for s in course["spans"]:
+        if s.get("mode") == "fill":
+            continue   # filled crossings are burned like the rest of the bench
         span |= (d >= s["d0"] - 4) & (d <= s["d1"] + 4)
     out["span"] = span
     return out
@@ -137,37 +157,60 @@ def burn_track(h, x0, z0, res, cd):
     dist = dist.reshape(n, n); j = np.where(np.isfinite(dist.ravel()), j, 0).reshape(n, n)
     w_half = np.vectorize(lambda c: trk.WIDTH.get(c, 1.3) / 2)(cd["surf"][keep])[j]
     ty = cd["y"][keep][j]
-    t = np.clip((dist - w_half) / 3.0, 0, 1)
+    dh = np.abs(h - ty)
+    # transition from the bench edge back to natural ground: 3 m, wider where the cut / fill is high,
+    # so cut banks and fill slopes stay at most ~1:1 instead of walls on steep side slopes
+    tw = np.maximum(3.0, dh * 1.0)
+    t = np.clip((dist - w_half) / tw, 0, 1)
     wt = 1 - t * t * (3 - 2 * t)
     wt[~np.isfinite(dist)] = 0
-    wt[np.abs(h - ty) > 4.0] = 0  # never drag cliffs / structures
+    wt *= np.clip((6.0 - dh) / 2.0, 0, 1)  # never drag cliffs / structures (fades out from 4 to 6 m)
     return (h * (1 - wt) + ty * wt).astype(np.float32)
 
 
 # ---------------------------------------------------------------- colour
+# One colour scale for every block and level. The race-week Sentinel-2 TCI is decoded as display
+# sRGB (gamma 2.2) and scaled by S2_GAIN in linear light. That decoding and 4.4 are what the
+# signed-off segment-1 blocks had (their per-block NAIP/S2 factors over land were 4.2-4.6), so their
+# look is kept; every other block and the mid and far levels now use the same constant. (The earlier
+# per-block factor, 4-10 over land and up to 47 over sea, made a step at every block seam, and mid/far
+# used a different curve that left them 2-3x darker than near.) In sRGB terms mid/far = TCI x 1.96.
+S2_GAIN = 4.4
+
+
+def s2_albedo(x0, z0, x1, z1, nx, nz):
+    """Display albedo (linear RGB) from the race-week Sentinel-2 scene, NaN where no data."""
+    s2 = s2_grid(x0, z0, x1, z1, nx, nz)["TCI"]
+    bad = np.isnan(s2[..., 0]) | (np.nan_to_num(s2).sum(-1) <= 0)
+    a = (np.clip(np.nan_to_num(s2), 0, 255) / 255.0) ** 2.2 * S2_GAIN
+    a[bad] = np.nan
+    return a
+
+
 def colour_match(naip, x0, z0, x1, z1):
-    """Low-frequency colour from race-week Sentinel-2, high-frequency detail from NAIP."""
+    """Low-frequency colour from race-week Sentinel-2 (globally scaled, see S2_GAIN), high-frequency
+    detail from NAIP: out = NAIP * (S2 low-pass / NAIP low-pass)."""
     n = naip.shape[0]
     ns = max(8, int(round((x1 - x0) / 10)))
-    s2 = s2_grid(x0, z0, x1, z1, ns, ns)["TCI"]
+    s2a = s2_albedo(x0, z0, x1, z1, ns, ns)
     lin = lambda a: (np.clip(a, 0, 255) / 255.0) ** 2.2
     nl = lin(naip.astype(np.float32))
-    # NAIP low-pass at the S2 scale
-    f = n // ns if n % ns == 0 else None
     nlow = gaussian_filter(nl, sigma=(n / ns * 1.2, n / ns * 1.2, 0))
-    s2l = lin(np.nan_to_num(s2, nan=0))
-    valid = ~np.isnan(s2[..., 0])
-    s2up = np.stack([ndzoom(s2l[..., k], n / ns, order=1) for k in range(3)], -1)[:n, :n]
+    valid = ~np.isnan(s2a[..., 0])
+    s2up = np.stack([ndzoom(np.nan_to_num(s2a[..., k]), n / ns, order=1) for k in range(3)], -1)[:n, :n]
     vup = ndzoom(valid.astype(np.float32), n / ns, order=1)[:n, :n] > 0.99
     s2up = gaussian_filter(s2up, sigma=(n / ns * 0.6, n / ns * 0.6, 0))
-    # global brightness: keep NAIP exposure, take S2 chroma and local relative brightness
+    # brightness and chroma ratios separately, both at the S2 scale as in the signed-off segment 1;
+    # chroma is limited to x0.67..1.5 per channel (the 10 m S2 neighbourhood otherwise tints grey
+    # roads and roofs green/cyan), brightness to x0.4..2.2 (sea glint in NAIP vs dark S2 water)
     lum = lambda a: a[..., 0] * 0.2126 + a[..., 1] * 0.7152 + a[..., 2] * 0.0722
-    if vup.sum() > 1000:
-        k = np.median(lum(nlow)[vup]) / max(1e-4, np.median(lum(s2up)[vup]))
-    else:
-        k = 1.0
-    ratio = np.clip((s2up * k + 0.004) / (nlow + 0.004), 0.55, 1.8)
-    ratio = np.where(vup[..., None], ratio, 1.0)
+    ls, ln = lum(s2up) + 0.004, lum(nlow) + 0.004
+    rl = np.clip(ls / ln, 0.4, 2.2)
+    rc = np.clip(((s2up + 0.004) / ls[..., None]) / ((nlow + 0.004) / ln[..., None]), 0.67, 1.5)
+    ratio = rl[..., None] * rc
+    if (~vup).any():
+        # no S2 (scene edge): fall back to the global NAIP->S2 scale so there is no seam either
+        ratio = np.where(vup[..., None], ratio, 1.0)
     out = nl * ratio
     return np.clip(out ** (1 / 2.2) * 255, 0, 255).astype(np.uint8)
 
@@ -192,6 +235,34 @@ def pushpull_fill(img, mask):
         wn = np.clip(ww, 0, 1)[..., None]
         cur = known * wn + up * (1 - wn)
     return np.where(mask[..., None], cur, img).astype(np.uint8)
+
+
+def texture_fill(img, mask, valid, offsets=None, sigma=3.0):
+    """Fill masked pixels so they read as ground, not as a blur: low frequencies from push-pull
+    interpolation, high-frequency detail (img - blur) copied from the nearest-ranked donor offset whose
+    source pixel is unmasked and valid (land). Deterministic."""
+    low = pushpull_fill(img, mask | ~valid).astype(np.float32)   # interpolate from natural ground only
+    f = img.astype(np.float32)
+    det = f - gaussian_filter(f, sigma=(sigma, sigma, 0))
+    if offsets is None:
+        offsets = [(dx, dz) for r in (60, 90, 120, 160, 220) for dx, dz in ((-r, 0), (0, r), (0, -r), (r, 0), (-r, r), (-r, -r), (r, r), (r, -r))]
+    n0, n1 = img.shape[:2]
+    jj, ii = np.nonzero(mask)
+    out_det = np.zeros((len(jj), 3), np.float32); done = np.zeros(len(jj), bool)
+    for dx, dz in offsets:
+        if done.all():
+            break
+        si = ii + dx; sj = jj + dz
+        ok = ~done & (si >= 0) & (si < n1) & (sj >= 0) & (sj < n0)
+        k = np.nonzero(ok)[0]
+        good = ~mask[sj[k], si[k]] & valid[sj[k], si[k]]
+        k = k[good]
+        out_det[k] = det[sj[k], si[k]]; done[k] = True
+    res = low.copy()
+    res[jj, ii] = gaussian_filter(low, sigma=(sigma, sigma, 0))[jj, ii] + out_det
+    # feather 3 px at the mask edge
+    w = np.clip(distance_transform_edt(mask) / 3.0, 0, 1)[..., None]
+    return np.clip(f * (1 - w) + res * w, 0, 255).astype(np.uint8)
 
 
 def elevated_ghost_mask(x0, z0, x1, z1, n, demfn):
@@ -284,6 +355,42 @@ def dem_sampler(x0, z0, x1, z1, res=2.0, pad=400):
     return f
 
 
+NEAR_PAD = 32   # vertices (64 m) of context around a near block for the lidar feather and shore depth
+
+
+def near_heights(x0, z0, x1, z1, res):
+    """Bare-earth heights with water applied, computed on a padded grid and cropped, so the lidar
+    feather and the shore depth ramp only depend on world position: neighbouring blocks get
+    identical vertices on their shared edge."""
+    P = NEAR_PAD; n = NEAR_HRES + 2 * P
+    g = (x0 - res / 2 - P * res, z0 - res / 2 - P * res, x1 + res / 2 + P * res, z1 + res / 2 + P * res, n, n)
+    h, lok = dem_grid(*g, return_mask=True)
+    m, level, inland = water_mask(*g, h, lok)
+    h = apply_water(h, m, level)
+    return h[P:P + NEAR_HRES, P:P + NEAR_HRES]
+
+
+def sea_colour(col, h, x0, z0, x1, z1):
+    """Under water deeper than 1 m (sea bed of the water mask) replace NAIP by the smooth S2 colour:
+    NAIP water carries flight-line brightness steps and sun glint that differ between blocks.
+    Feathered over 1-3 m of depth so beaches and rocks keep their detail."""
+    n = col.shape[0]
+    hc = ndzoom(h, n / h.shape[0], order=1)[:n, :n]
+    w = np.clip((-hc - 1.0) / 2.0, 0, 1)
+    if w.max() <= 0:
+        return col
+    ns = max(8, int(round((x1 - x0) / 10)))
+    a = s2_albedo(x0, z0, x1, z1, ns, ns)
+    if np.isnan(a[..., 0]).all():
+        return col
+    a = np.where(np.isnan(a), np.nanmedian(a.reshape(-1, 3), 0), a)
+    up = np.stack([ndzoom(gaussian_filter(a[..., k], 0.7), n / ns, order=1)[:n, :n] for k in range(3)], -1)
+    # S2 low frequencies + half of the NAIP wave texture (its low frequencies carry the steps)
+    f = col.astype(np.float32)
+    s2c = np.clip(up ** (1 / 2.2) * 255 + 0.5 * (f - gaussian_filter(f, sigma=(8, 8, 0))), 0, 255)
+    return (f * (1 - w[..., None]) + s2c * w[..., None]).astype(np.uint8)
+
+
 def build_near(ix, iz, course, force=False):
     name = block_name("near", ix, iz)
     hp, cp, mp = TDIR / f"{name}.h.png", TDIR / f"{name}.c.jpg", TDIR / f"{name}.m.png"
@@ -292,15 +399,14 @@ def build_near(ix, iz, course, force=False):
     x0, z0, x1, z1 = block_bounds(NEAR_BLOCK, ix, iz)
     res = NEAR_BLOCK / (NEAR_HRES - 1)
     log(f"near block {name}: heights")
-    h, lok = dem_grid(x0 - res / 2, z0 - res / 2, x1 + res / 2, z1 + res / 2, NEAR_HRES, NEAR_HRES, return_mask=True)
-    m, level, inland = water_mask(x0 - res / 2, z0 - res / 2, x1 + res / 2, z1 + res / 2, NEAR_HRES, NEAR_HRES, h, lok)
-    h = apply_water(h, m, level)
+    h = near_heights(x0, z0, x1, z1, res)
     cd = course_dense(course, x0, z0, x1, z1)
     h = burn_track(h, x0, z0, res, cd)
     Image.fromarray(enc_height(h)).save(hp, optimize=True)
     log(f"near block {name}: colour")
     naip = naip_grid(x0, z0, x1, z1, NEAR_CRES, NEAR_CRES)
     col = colour_match(naip, x0, z0, x1, z1)
+    cov = path_coverage(x0, z0, x1, z1, NEAR_CRES, cd)
     demf = dem_sampler(x0, z0, x1, z1)
     ghost = elevated_ghost_mask(x0, z0, x1, z1, NEAR_CRES, demf)
     if ghost.any():
@@ -309,9 +415,10 @@ def build_near(ix, iz, course, force=False):
                       (np.arange(NEAR_CRES)[:, None] + 0.5) / 2 * np.ones((1, NEAR_CRES)))
         land = hc > SEA_LEVEL - 0.5
         g2 = ghost & land
-        col = pushpull_fill(col, binary_dilation(g2, iterations=2))
+        # grow over the deck shadow next to the ghost; fill with ground texture, not a blur
+        col = texture_fill(col, binary_dilation(g2, iterations=6), land & (binary_dilation(cov > 0.05, iterations=4) == 0))
     col = __import__("forest").floor_colour(col, x0, z0, x1, z1)  # [hook:B] under-canopy duff colour (pipeline/forest.py)
-    cov = path_coverage(x0, z0, x1, z1, NEAR_CRES, cd)
+    col = sea_colour(col, h, x0, z0, x1, z1)
     Image.fromarray(col).save(cp, quality=84, optimize=True)
     Image.fromarray(np.round(np.clip(cov, 0, 1) * 255).astype(np.uint8)).save(mp, optimize=True)
     log(f"near block {name}: done ({hp.stat().st_size/1e6:.2f} MB h, {cp.stat().st_size/1e6:.2f} MB c, {mp.stat().st_size/1e6:.2f} MB m)")
@@ -344,13 +451,26 @@ def build_mid(ix, iz, force=False):
     return name
 
 
-def s2_colour(x0, z0, x1, z1, n):
-    s2 = s2_grid(x0, z0, x1, z1, n, n)["TCI"]
-    valid = ~np.isnan(s2[..., 0]) & (np.nan_to_num(s2).sum(-1) > 0)
-    fb = worldcover_colour(x0, z0, x1, z1, n)
-    # S2 TCI is dark; brighten slightly to match NAIP-based near tiles
-    s2b = np.clip(((np.nan_to_num(s2) / 255.0) ** 0.9) * 255 * 1.12, 0, 255)
-    return np.where(valid[..., None], s2b, fb).astype(np.uint8)
+def s2_colour(x0, z0, x1, z1, n, feather_px=24):
+    """Mid / far colour: the same S2 display albedo as the near blocks (no per-level brightness).
+    Outside the S2 scene, WorldCover classes are painted with the median S2 colour of that class in
+    the block (static palette only for classes S2 never covers), feathered into S2 at the scene edge."""
+    a = s2_albedo(x0, z0, x1, z1, n, n)
+    valid = ~np.isnan(a[..., 0])
+    srgb = np.clip(np.nan_to_num(a) ** (1 / 2.2) * 255, 0, 255)
+    if valid.all():
+        return srgb.astype(np.uint8)
+    wc = worldcover_grid(x0, z0, x1, z1, n, n)
+    fb = worldcover_colour(x0, z0, x1, z1, n).astype(np.float32)
+    for k in np.unique(wc):
+        m = wc == k
+        mv = m & valid
+        if mv.sum() > 200:
+            fb[m] = np.median(srgb[mv], axis=0)
+    # sub-class texture is gone outside S2: keep the block from looking flat by a little WC-class edge shading
+    fb = gaussian_filter(fb, sigma=(1.0, 1.0, 0))
+    w = np.clip(distance_transform_edt(valid) / feather_px, 0, 1)[..., None]
+    return (srgb * w + fb * (1 - w)).astype(np.uint8)
 
 
 WC_PAL = {10: (52, 74, 40), 20: (92, 104, 58), 30: (104, 128, 62), 40: (120, 130, 70), 50: (130, 126, 118), 60: (150, 138, 112),
