@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Big Alta 100K fly-through</title>
+<meta name="claude:search" content="An interactive 3D fly-through of the Big Alta 100K trail race course in the Marin Headlands, rebuilt from lidar terrain, aerial imagery and the runner's GPS track. Watch the 6:00 am pre-dawn start beside the lit Golden Gate Bridge from first-person or chase view, scrub the timeline, change speed, look around, and export the run as a video file.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="view" aria-label="3D view of the course"></canvas>
+  <header id="topbar">
+    <div class="brand"><span class="title">Big Alta 100K</span><span class="sub" id="segLabel">Course fly-through</span></div>
+    <div class="tools">
+      <button id="btnCam" class="pill" title="Camera (C)" aria-label="Toggle camera">Chase</button>
+      <button id="btnLight" class="pill" title="Lighting (L)" aria-label="Toggle lighting mode">Race light</button>
+      <select id="selQuality" class="pill" title="Quality" aria-label="Quality">
+        <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option>
+      </select>
+      <button id="btnExport" class="pill" title="Export video" aria-label="Export video">Export</button>
+      <button id="btnHelp" class="pill icon" title="Help (?)" aria-label="Help">?</button>
+      <button id="btnFull" class="pill icon" title="Fullscreen (F)" aria-label="Fullscreen">⤢</button>
+      <claude-share></claude-share>
+    </div>
+  </header>
+  <section id="hud" aria-live="off">
+    <div class="clock"><span id="hClock">06:00:00</span><span class="ampm">PDT</span></div>
+    <div class="place" id="hPlace">Fort Baker</div>
+    <div class="trail" id="hTrail"></div>
+    <dl class="stats">
+      <div><dt>Elapsed</dt><dd id="hElapsed">0:00:00</dd></div>
+      <div><dt>Distance</dt><dd><span id="hMi">0.00</span> mi <small id="hKm">0.00 km</small></dd></div>
+      <div><dt>Elevation</dt><dd><span id="hFt">0</span> ft <small id="hM">0 m</small></dd></div>
+      <div><dt>Pace</dt><dd><span id="hPace">–</span> <small id="hPaceKm"></small></dd></div>
+      <div><dt>Heart rate</dt><dd id="hHr">–</dd></div>
+      <div><dt>Grade</dt><dd id="hGrade">–</dd></div>
+      <div><dt>Sun</dt><dd><span id="hSun">–</span> <small id="hPhase"></small></dd></div>
+      <div><dt>Heading</dt><dd id="hHeading">–</dd></div>
+    </dl>
+    <div class="perf" id="hPerf"></div>
+    <div class="note" id="hNote"></div>
+  </section>
+  <div id="compass" aria-hidden="true"><div class="ring"><span class="n">N</span></div></div>
+  <footer id="transport">
+    <div class="row">
+      <button id="btnBack" class="tbtn" title="Back 10 s (←, Shift for 2 min)" aria-label="Step back">⏮</button>
+      <button id="btnPlay" class="tbtn play" title="Play / pause (Space)" aria-label="Play">▶</button>
+      <button id="btnFwd" class="tbtn" title="Forward 10 s (→, Shift for 2 min)" aria-label="Step forward">⏭</button>
+      <div class="speed" role="group" aria-label="Playback speed">
+        <button id="btnSlower" class="tbtn small" title="Slower (↓)" aria-label="Slower">−</button>
+        <span id="speedLabel">30×</span>
+        <button id="btnFaster" class="tbtn small" title="Faster (↑)" aria-label="Faster">+</button>
+      </div>
+      <button id="btnRecenter" class="tbtn small text" title="Recentre view (R)" aria-label="Recentre view">Recentre</button>
+      <span id="tLabel" class="tlabel"></span>
+    </div>
+    <div id="timelineWrap"><canvas id="timeline" aria-label="Timeline: click or drag to seek" tabindex="0"></canvas></div>
+  </footer>
+  <div id="toast" role="status"></div>
+  <div id="loading"><div class="lbox"><div class="ltitle">Big Alta 100K</div><div class="lsub" id="loadMsg">Loading terrain…</div><div class="bar"><i id="loadBar"></i></div></div></div>
+  <div id="help" class="panel hidden" role="dialog" aria-label="Help">
+    <h2>Controls</h2>
+    <ul>
+      <li><kbd>Space</kbd> play / pause</li>
+      <li><kbd>←</kbd> <kbd>→</kbd> step 10 s, with <kbd>Shift</kbd> 2 min</li>
+      <li><kbd>↑</kbd> <kbd>↓</kbd> playback speed</li>
+      <li><kbd>C</kbd> first-person / chase camera</li>
+      <li><kbd>L</kbd> race light / daylight inspection</li>
+      <li><kbd>H</kbd> hide the HUD, <kbd>R</kbd> recentre view, <kbd>F</kbd> fullscreen</li>
+      <li>Drag to look around (orbits the runner in chase view); wheel or pinch to zoom the chase camera</li>
+      <li>Click or drag the elevation profile to seek. The hatched part of the course has not been built yet.</li>
+    </ul>
+    <p class="fine">Terrain: USGS 3DEP 1 m lidar and 10 m DEM. Imagery: USDA NAIP colour-matched to Sentinel-2 (24 Mar 2026). Trees: Meta/WRI canopy height. Roads, trails, buildings: Overture Maps (OpenStreetMap). Track: the runner's GPS, map-matched. Sun and stars computed for the actual date and time.</p>
+    <button class="pill" id="btnHelpClose">Close</button>
+  </div>
+  <div id="exportPanel" class="panel hidden" role="dialog" aria-label="Export video">
+    <h2>Export video</h2>
+    <div class="grid">
+      <label>From <input id="exFrom" type="text" inputmode="decimal" value="0"> <small>km</small></label>
+      <label>To <input id="exTo" type="text" inputmode="decimal" value="10.4"> <small>km</small></label>
+      <label>Speed <select id="exSpeed"><option value="10">10×</option><option value="30">30×</option><option value="60" selected>60×</option><option value="120">120×</option><option value="240">240×</option></select></label>
+      <label>Resolution <select id="exRes"><option value="1280x720" selected>1280 × 720</option><option value="1920x1080">1920 × 1080</option></select></label>
+      <label>Frame rate <select id="exFps"><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label>
+      <label>Camera <select id="exCam"><option value="chase">Chase</option><option value="first">First person</option></select></label>
+      <label>Light <select id="exLight"><option value="race">Race light</option><option value="day">Daylight</option></select></label>
+      <label class="chk"><input id="exHud" type="checkbox" checked> Burn in HUD</label>
+    </div>
+    <div class="exinfo" id="exInfo"></div>
+    <div class="bar"><i id="exBar"></i></div>
+    <div class="exrow">
+      <button class="pill accent" id="btnExStart">Render video</button>
+      <button class="pill" id="btnExCancel" disabled>Cancel</button>
+      <button class="pill" id="btnExSave" disabled>Save file</button>
+      <button class="pill" id="btnRec" title="Record the live view in real time">Record live</button>
+      <button class="pill" id="btnExClose">Close</button>
+    </div>
+    <div class="exmsg" id="exMsg"></div>
+  </div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

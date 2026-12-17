@@ -1,0 +1,179 @@
+// DOM UI: HUD, transport, timeline over the elevation profile, look controls, panels.
+import { twilightPhase } from './astro.js';
+
+const $ = (id) => document.getElementById(id);
+const pad = (n, w = 2) => String(Math.floor(n)).padStart(w, '0');
+const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
+
+export class UI {
+  constructor(app) { this.app = app; this._toastT = 0; }
+  loading(f, msg) { const b = $('loadBar'); if (b) b.style.width = `${Math.round(f * 100)}%`; if (msg) $('loadMsg').textContent = msg; }
+  loaded() { $('loading').classList.add('done'); }
+  toast(msg, ms = 2600) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(this._toastT); this._toastT = setTimeout(() => el.classList.remove('show'), ms); }
+
+  build() {
+    const app = this.app, st = app.state;
+    const segs = app.landmarks.segments.map(s => s.name).join(' · ');
+    $('segLabel').textContent = `${segs} · km ${app.builtKm.map(r => `${r[0]}–${r[1]}`).join(', ')} of ${(app.course.total / 1000).toFixed(1)}`;
+    $('btnPlay').onclick = () => st.playing ? app.pause() : app.play();
+    $('btnBack').onclick = (e) => app.seek(st.t - (e.shiftKey ? 120 : 10));
+    $('btnFwd').onclick = (e) => app.seek(st.t + (e.shiftKey ? 120 : 10));
+    $('btnSlower').onclick = () => app.stepSpeed(-1);
+    $('btnFaster').onclick = () => app.stepSpeed(1);
+    $('btnCam').onclick = () => app.setCamera(st.mode === 'chase' ? 'first' : 'chase');
+    $('btnLight').onclick = () => app.setLightMode(st.light === 'race' ? 'day' : 'race');
+    $('btnRecenter').onclick = () => app.setLook(0, 0);
+    $('selQuality').value = st.quality;
+    $('selQuality').onchange = (e) => app.setQuality(e.target.value);
+    $('btnHelp').onclick = () => $('help').classList.toggle('hidden');
+    $('btnHelpClose').onclick = () => $('help').classList.add('hidden');
+    $('btnFull').onclick = () => this.fullscreen();
+    $('btnExport').onclick = () => { app.exporter.openPanel(); };
+    window.addEventListener('keydown', (e) => this.key(e));
+    this.bindLook();
+    this.bindTimeline();
+    this.drawProfile();
+    this.sync();
+  }
+
+  fullscreen() {
+    const el = document.documentElement;
+    try {
+      if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => {}); return; }
+      const p = el.requestFullscreen ? el.requestFullscreen() : (el.webkitRequestFullscreen ? el.webkitRequestFullscreen() : null);
+      if (p && p.catch) p.catch(() => this.toast('Fullscreen is not available here'));
+      else if (!p && !el.webkitRequestFullscreen) this.toast('Fullscreen is not available here');
+    } catch (e) { this.toast('Fullscreen is not available here'); }
+  }
+
+  key(e) {
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+    const app = this.app, st = app.state;
+    const k = e.key;
+    if (k === ' ') { e.preventDefault(); st.playing ? app.pause() : app.play(); }
+    else if (k === 'ArrowLeft') { e.preventDefault(); app.seek(st.t - (e.shiftKey ? 120 : 10)); }
+    else if (k === 'ArrowRight') { e.preventDefault(); app.seek(st.t + (e.shiftKey ? 120 : 10)); }
+    else if (k === 'ArrowUp') { e.preventDefault(); app.stepSpeed(1); }
+    else if (k === 'ArrowDown') { e.preventDefault(); app.stepSpeed(-1); }
+    else if (k === 'c' || k === 'C') app.setCamera(st.mode === 'chase' ? 'first' : 'chase');
+    else if (k === 'l' || k === 'L') app.setLightMode(st.light === 'race' ? 'day' : 'race');
+    else if (k === 'h' || k === 'H') { st.hud = !st.hud; $('hud').classList.toggle('hidden', !st.hud); $('compass').classList.toggle('hidden', !st.hud); }
+    else if (k === 'r' || k === 'R') app.setLook(0, 0);
+    else if (k === 'f' || k === 'F') this.fullscreen();
+    else if (k === '?') $('help').classList.toggle('hidden');
+    else if (k === 'Escape') { $('help').classList.add('hidden'); }
+  }
+
+  bindLook() {
+    const app = this.app, cv = $('view');
+    const ptrs = new Map(); let pinch0 = 0, zoom0 = 1;
+    cv.addEventListener('pointerdown', (e) => { cv.setPointerCapture(e.pointerId); ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY }); if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); zoom0 = app.rig.zoom; } });
+    cv.addEventListener('pointermove', (e) => {
+      const p = ptrs.get(e.pointerId); if (!p) return;
+      if (ptrs.size === 2) {
+        p.x = e.clientX; p.y = e.clientY; const [a, b] = [...ptrs.values()]; const dd = Math.hypot(a.x - b.x, a.y - b.y);
+        if (pinch0 > 0) app.rig.zoom = Math.min(6, Math.max(0.35, zoom0 * pinch0 / dd)); app.dirty = true; return;
+      }
+      const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+      const s = app.state.mode === 'first' ? 0.18 : 0.3;
+      app.rig.yaw = ((app.rig.yaw - dx * s + 540) % 360) - 180;
+      app.rig.pitch = Math.max(-80, Math.min(80, app.rig.pitch + (app.state.mode === 'first' ? -dy : dy) * s * 0.8));
+      app.dirty = true;
+    });
+    const up = (e) => { ptrs.delete(e.pointerId); pinch0 = 0; };
+    cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
+    cv.addEventListener('wheel', (e) => { e.preventDefault(); app.rig.zoom = Math.min(6, Math.max(0.35, app.rig.zoom * Math.exp(e.deltaY * 0.0012))); app.dirty = true; }, { passive: false });
+  }
+
+  bindTimeline() {
+    const cv = $('timeline');
+    const seekAt = (e) => {
+      const r = cv.getBoundingClientRect(); const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      const app = this.app; const d = f * app.course.total;
+      app.seek(app.course.timeAtDistance(d));
+    };
+    let drag = false;
+    cv.addEventListener('pointerdown', (e) => { drag = true; cv.setPointerCapture(e.pointerId); seekAt(e); });
+    cv.addEventListener('pointermove', (e) => { if (drag) seekAt(e); });
+    cv.addEventListener('pointerup', () => { drag = false; });
+    cv.addEventListener('keydown', (e) => { if (e.key === 'Home') this.app.seek(this.app.tMin); if (e.key === 'End') this.app.seek(this.app.tMax); });
+    new ResizeObserver(() => this.drawProfile()).observe(cv);
+  }
+
+  drawProfile() {
+    const app = this.app, cv = $('timeline'); if (!cv) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = Math.max(10, cv.clientWidth * dpr), h = Math.max(10, cv.clientHeight * dpr);
+    cv.width = w; cv.height = h;
+    const g = cv.getContext('2d'); const c = app.course;
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.04)'; g.fillRect(0, 0, w, h);
+    let ymax = 0; for (let i = 0; i < c.n; i += 20) ymax = Math.max(ymax, c.Y[i]);
+    ymax = Math.max(100, ymax * 1.08);
+    const X = (d) => d / c.total * w, Yp = (y) => h - 4 - (y / ymax) * (h - 14);
+    const path = () => { g.beginPath(); g.moveTo(0, h); for (let i = 0; i < c.n; i += 10) g.lineTo(X(i * c.ds), Yp(c.Y[i])); g.lineTo(w, h); g.closePath(); };
+    // unbuilt part: hatched
+    path(); g.fillStyle = 'rgba(185,178,164,0.16)'; g.fill();
+    const hatch = document.createElement('canvas'); hatch.width = hatch.height = 8 * dpr; const hg = hatch.getContext('2d');
+    hg.strokeStyle = 'rgba(255,255,255,0.10)'; hg.lineWidth = 1 * dpr; hg.beginPath(); hg.moveTo(0, 8 * dpr); hg.lineTo(8 * dpr, 0); hg.stroke();
+    g.save(); path(); g.clip(); g.fillStyle = g.createPattern(hatch, 'repeat'); g.fillRect(0, 0, w, h); g.restore();
+    // built ranges: solid
+    for (const [a, b] of app.builtKm) {
+      g.save(); g.beginPath(); g.rect(X(a * 1000), 0, X(b * 1000) - X(a * 1000), h); g.clip();
+      path(); const grad = g.createLinearGradient(0, 0, 0, h); grad.addColorStop(0, 'rgba(232,163,61,0.85)'); grad.addColorStop(1, 'rgba(212,87,59,0.35)'); g.fillStyle = grad; g.fill();
+      g.restore();
+    }
+    // km ticks every 10 km
+    g.fillStyle = 'rgba(236,230,218,0.5)'; g.font = `${10 * dpr}px system-ui, sans-serif`;
+    for (let k = 10; k < c.total / 1000; k += 10) { const x = X(k * 1000); g.fillRect(x, h - 6 * dpr, 1, 6 * dpr); g.fillText(`${k}`, x + 2 * dpr, h - 2 * dpr); }
+    this.profile = { w, h, X };
+    this.drawCursor();
+  }
+  drawCursor() {
+    const cv = $('timeline'); if (!this.profile || !this.app.info) return;
+    // cursor drawn as a CSS overlay to avoid redrawing the profile every frame
+    let cur = document.getElementById('tlCursor');
+    if (!cur) { cur = document.createElement('div'); cur.id = 'tlCursor'; Object.assign(cur.style, { position: 'absolute', top: '0', bottom: '0', width: '2px', marginLeft: '-1px', background: '#ece6da', borderRadius: '1px', pointerEvents: 'none', boxShadow: '0 0 6px rgba(0,0,0,0.6)' }); $('timelineWrap').appendChild(cur); }
+    cur.style.left = `${this.app.info.d / this.app.course.total * 100}%`;
+  }
+
+  sync() {
+    const st = this.app.state;
+    if (!$('btnPlay')) return;
+    $('btnPlay').textContent = st.playing ? '❚❚' : '▶';
+    $('btnPlay').setAttribute('aria-label', st.playing ? 'Pause' : 'Play');
+    $('speedLabel').textContent = `${st.speed}×`;
+    $('btnCam').textContent = st.mode === 'chase' ? 'Chase view' : 'First person';
+    $('btnLight').textContent = st.light === 'race' ? 'Race light' : 'Daylight (not race-accurate)';
+  }
+
+  hud(i) {
+    if (!i || !this.app.state.hud && !this.app.exporter.active) { this.drawCursor(); return; }
+    const app = this.app, c = app.course, t = i.t;
+    const clock = 6 * 3600 + t; // PDT seconds since midnight
+    $('hClock').textContent = `${pad(clock / 3600 % 24)}:${pad(clock / 60 % 60)}:${pad(clock % 60)}`;
+    $('hElapsed').textContent = `${Math.floor(t / 3600)}:${pad(t / 60 % 60)}:${pad(t % 60)}`;
+    $('hMi').textContent = (i.d / 1609.344).toFixed(2); $('hKm').textContent = `${(i.d / 1000).toFixed(2)} km`;
+    $('hFt').textContent = Math.round(i.ry * 3.28084).toLocaleString('en-US'); $('hM').textContent = `${Math.round(i.ry)} m`;
+    if (i.vel > 0.3) { const sMi = 1609.344 / i.vel, sKm = 1000 / i.vel; $('hPace').textContent = `${Math.floor(sMi / 60)}:${pad(sMi % 60)}/mi`; $('hPaceKm').textContent = `${Math.floor(sKm / 60)}:${pad(sKm % 60)}/km`; }
+    else { $('hPace').textContent = 'stopped'; $('hPaceKm').textContent = ''; }
+    $('hHr').textContent = `${Math.round(c.stream('hr', t))} bpm`;
+    $('hGrade').textContent = `${i.grade >= 0 ? '+' : ''}${i.grade.toFixed(1)}%`;
+    const s = i.sky;
+    $('hSun').textContent = `${s.sunAlt.toFixed(1)}° · ${s.sunAz.toFixed(0)}°`;
+    $('hPhase').textContent = app.state.light === 'day' ? 'fixed 10:30 sun' : twilightPhase(s.sunAlt);
+    // heading: true bearing of the view direction
+    const m = app.camera.matrixWorld.elements;
+    const gb = (Math.atan2(-m[8], m[10]) * 180 / Math.PI + 360) % 360;
+    const tb = (gb + 0.32 + 360) % 360;
+    $('hHeading').textContent = `${Math.round(tb)}° ${COMPASS[Math.round(tb / 22.5) % 16]}`;
+    document.querySelector('#compass .ring').style.transform = `rotate(${-tb}deg)`;
+    $('hPlace').textContent = app.landmarks.placeAt(i.d / 1000) || '';
+    $('hTrail').textContent = c.trailName(i.d) || '';
+    const fps = app.fpsAcc?.fps || 0;
+    $('hPerf').textContent = `${fps ? fps.toFixed(0) + ' fps · ' : ''}${app.state.quality} · ${Math.round((app.resScale ?? 1) * 100)}% res`;
+    $('hNote').textContent = app.state.light === 'day' ? 'Daylight inspection mode: lighting is not race-accurate' : '';
+    $('tLabel').textContent = `${$('hClock').textContent} PDT · km ${(i.d / 1000).toFixed(2)}`;
+    this.drawCursor();
+  }
+}

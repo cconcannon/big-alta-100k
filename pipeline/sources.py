@@ -69,22 +69,39 @@ def warp_to_grid(src_path, x0, z0, x1, z1, nx, nz, band=1, resampling=Resampling
     return dst
 
 # ---------------------------------------------------------------- elevation
-LIDAR_PROJECT = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/CA_SanFrancisco_B23/TIFF/"
-LIDAR_TILES = ["x54y419", "x55y419", "x54y418", "x55y418"]
+# 1 m bare-earth lidar projects, in priority order. Tiles are 10 km UTM cells named x{E//10000}y{N//10000+1}.
+LIDAR_PROJECTS = [
+    ("CA_NoCal_Wildfires_B5b_QL1_2018", "USGS_1m_{t}_CA_NoCal_Wildfires_B5b_QL1_2018.tif"),  # all of southern Marin
+    ("CA_SanFrancisco_B23", "USGS_1M_10_{t}_CA_SanFrancisco_B23.tif"),                      # SF + Golden Gate Bridge corridor
+]
+LIDAR_BASE = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/{p}/TIFF/{f}"
 
 
-def lidar_paths():
+def lidar_paths(x0, z0, x1, z1):
+    """Lidar tiles touching the world box, by priority (missing tiles are skipped and remembered)."""
+    E0_, E1_ = x0 + E0, x1 + E0
+    Ns, Nn = N0 - z1, N0 - z0
+    neg = SRC / "lidar_missing.json"
+    missing = set(json.loads(neg.read_text())) if neg.exists() else set()
     out = []
-    for t in LIDAR_TILES:
-        p = download(LIDAR_PROJECT + f"USGS_1M_10_{t}_CA_SanFrancisco_B23.tif", f"USGS_1M_10_{t}_CA_SanFrancisco_B23.tif")
-        if p:
-            out.append(p)
+    for proj, pat in LIDAR_PROJECTS:
+        for tx in range(int(E0_ // 10000), int(E1_ // 10000) + 1):
+            for ty in range(int(Ns // 10000) + 1, int(Nn // 10000) + 2):
+                f = pat.format(t=f"x{tx}y{ty}")
+                if f in missing:
+                    continue
+                p = download(LIDAR_BASE.format(p=proj, f=f), f)
+                if p is None:
+                    missing.add(f)
+                    neg.write_text(json.dumps(sorted(missing)))
+                    continue
+                out.append(p)
     return out
 
 
 def dem10_paths():
     out = []
-    for t in ["n38w123", "n39w123", "n38w122", "n39w122"]:
+    for t in ["n38w123", "n39w123"]:  # course lies within lon -123..-122; far field uses Terrarium
         p = download(f"https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/13/TIFF/current/{t}/USGS_13_{t}.tif", f"USGS_13_{t}.tif")
         if p:
             out.append(p)
@@ -98,7 +115,7 @@ def _bounds_world(path):
     return l - E0, N0 - t, r - E0, N0 - b
 
 
-def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, dem10_only_where=None):
+def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, return_mask=False):
     """Best-available bare-earth elevation on a world grid (pixel centres).
     1 m lidar (if present) over 10 m seamless DEM, with a feathered blend at the lidar edge."""
     h = np.full((nz, nx), np.nan, np.float32)
@@ -108,27 +125,28 @@ def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, dem10_only_where=None):
             continue
         a = warp_to_grid(p, x0, z0, x1, z1, nx, nz, resampling=Resampling.cubic)
         h = np.where(np.isnan(h), a, h)
+    ok = np.zeros(h.shape, bool)
     if use_lidar:
-        acc = np.zeros_like(h); wsum = np.zeros_like(h)
-        for p in lidar_paths():
+        lid = np.full_like(h, np.nan)
+        res = (x1 - x0) / nx
+        for p in lidar_paths(x0, z0, x1, z1):
             bx0, bz0, bx1, bz1 = _bounds_world(p)
             if bx1 < x0 or bx0 > x1 or bz1 < z0 or bz0 > z1:
                 continue
-            res = (x1 - x0) / nx
             a = warp_to_grid(p, x0, z0, x1, z1, nx, nz, resampling=Resampling.average if res > 1.5 else Resampling.bilinear)
-            ok = ~np.isnan(a)
-            acc[ok] += a[ok]; wsum[ok] += 1
-        if wsum.any():
-            lid = np.where(wsum > 0, acc / np.maximum(wsum, 1), np.nan)
+            a[a < -50] = np.nan
+            lid = np.where(np.isnan(lid), a, lid)
+        if (~np.isnan(lid)).any():
             ok = ~np.isnan(lid)
             # feather: distance (in px) from the no-lidar region, blend over ~60 m
             from scipy.ndimage import distance_transform_edt
             res = (x1 - x0) / nx
-            d = distance_transform_edt(ok) * res
+            # only feather against 10 m *land*; lidar voids over water need no blending
+            d = distance_transform_edt(ok | (np.nan_to_num(h, nan=0) < 1.5)) * res
             w = np.clip(d / 60.0, 0, 1)
             base = np.where(np.isnan(h), lid, h)
             h = np.where(ok, base * (1 - w) + np.nan_to_num(lid) * w, h)
-    return h
+    return (h, ok) if return_mask else h
 
 
 # ---------------------------------------------------------------- terrarium (far field)
@@ -204,7 +222,7 @@ def naip_grid(x0, z0, x1, z1, nx, nz):
 # ---------------------------------------------------------------- Sentinel-2
 S2_SCENES = {  # MGRS tile -> scene id (race week, low cloud)
     "10SEG": "S2C_10SEG_20260324_0_L2A",
-    "10SEH": None,  # resolved lazily by later segments (same path pattern); see README
+    "10SEH": "S2C_10SEH_20260324_0_L2A",  # same pass, 0.001% cloud
 }
 S2_BASE = "https://sentinel-cogs.s3.us-west-2.amazonaws.com/sentinel-s2-l2a-cogs/10/S/{sq}/{y}/{m}/{scene}/{band}.tif"
 
@@ -247,7 +265,7 @@ def s2_grid(x0, z0, x1, z1, nx, nz, bands=("TCI",)):
 # ---------------------------------------------------------------- WorldCover
 def worldcover_grid(x0, z0, x1, z1, nx, nz):
     out = np.zeros((nz, nx), np.uint8)
-    for t in ["N36W123", "N39W123"]:
+    for t in ["N36W123"]:  # 3x3 degree tile covers lat 36-39
         p = download(f"https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_{t}_Map.tif", f"ESA_WorldCover_10m_2021_v200_{t}_Map.tif")
         if p is None:
             continue

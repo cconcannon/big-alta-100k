@@ -1,0 +1,273 @@
+// Big Alta 100K fly-through: application bootstrap, frame loop and automation API.
+import * as THREE from 'three';
+import { Course } from './engine/course.js';
+import { Sky } from './engine/sky.js';
+import { Terrain } from './engine/terrain.js';
+import { PostFX } from './engine/postfx.js';
+import { Runner } from './engine/runner.js';
+import { CameraRig } from './engine/camera.js';
+import { lighting, HEADLAMP_CD } from './engine/lighting.js';
+import { worldToLL, gridBearing } from './engine/geo.js';
+import { twilightPhase, gridConvergence } from './astro.js';
+import { Water } from './shared/water.js';
+import { CityLights } from './shared/citylights.js';
+import { Landmarks } from './engine/landmarks.js';
+import { Features } from './engine/features.js';
+import { UI } from './ui.js';
+import { Exporter } from './engine/export.js';
+import { SEGMENTS } from './segments/index.js';
+
+const DATA = 'data';
+const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 240, 480];
+const store = {
+  get(k) { try { return window.localStorage.getItem('ba100k.' + k); } catch (e) { return null; } },
+  set(k, v) { try { window.localStorage.setItem('ba100k.' + k, v); } catch (e) { /* sandboxed */ } },
+};
+
+async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.json(); }
+
+class App {
+  constructor() {
+    this.state = { t: 0, playing: false, speed: 30, mode: 'chase', light: 'race', quality: 'medium', hud: true };
+    this.ready = new Promise((res, rej) => { this._res = res; this._rej = rej; });
+  }
+
+  async boot() {
+    const q = new URLSearchParams(location.search);
+    const qual = q.get('quality') || store.get('quality') || 'medium';
+    this.state.quality = ['low', 'medium', 'high'].includes(qual) ? qual : 'medium';
+    this.ui = new UI(this);
+    this.ui.loading(0.02, 'Loading course…');
+    const [man, courseJ, stars] = await Promise.all([getJSON(`${DATA}/manifest.json`), getJSON(`${DATA}/course.json`), getJSON(`${DATA}/stars.json`)]);
+    this.man = man;
+    this.course = new Course(courseJ);
+    const built = man.built_km.length ? man.built_km : [[0, 0]];
+    this.builtKm = built;
+    this.tMin = this.course.timeAtDistance(built[0][0] * 1000);
+    this.tMax = Math.floor(this.course.timeAtDistance(built[built.length - 1][1] * 1000));
+    // renderer
+    const canvas = document.getElementById('view');
+    const r = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!q.get('test') });
+    r.toneMapping = THREE.NoToneMapping;
+    r.outputColorSpace = THREE.LinearSRGBColorSpace; // post pass encodes sRGB itself
+    r.shadowMap.enabled = false;
+    this.renderer = r;
+    this.post = new PostFX(r, this.state.quality === 'low' ? 0 : 4);
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.15, 400000);
+    this.sky = new Sky(stars);
+    this.scene.add(this.sky.dome, this.sky.stars);
+    this.terrain = new Terrain({ renderer: r, manifest: man, base: `${DATA}/terrain`, quality: this.state.quality, sky: this.sky });
+    this.scene.add(this.terrain.mesh);
+    this.water = new Water(this.terrain.uniforms);
+    this.scene.add(this.water.group);
+    // object lighting (three.js lights; intensities are pre-exposed each frame)
+    this.sun = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.sun, this.sun.target);
+    this.hemi = new THREE.HemisphereLight(0x8899aa, 0x223322, 0); this.scene.add(this.hemi);
+    this.runner = new Runner();
+    this.scene.add(this.runner.root);
+    this.rig = new CameraRig(this.camera, this.course, this.terrain);
+    this.city = new CityLights(this);
+    this.scene.add(this.city.group);
+    this.features = new Features(this);
+    this.scene.add(this.features.group);
+    this.landmarks = new Landmarks(this, SEGMENTS);
+    this.scene.add(this.landmarks.group);
+    this.exporter = new Exporter(this);
+    // initial state from query (dev only)
+    if (q.get('t')) this.state.t = +q.get('t');
+    if (q.get('cam')) this.state.mode = q.get('cam') === 'first' ? 'first' : 'chase';
+    if (q.get('light')) this.state.light = q.get('light') === 'day' ? 'day' : 'race';
+    if (q.get('speed')) this.state.speed = +q.get('speed');
+    if (q.get('yaw')) this.rig.yaw = +q.get('yaw');
+    if (q.get('pitch')) this.rig.pitch = +q.get('pitch');
+    this.state.t = Math.min(Math.max(this.state.t, this.tMin), this.tMax);
+    this.rig.mode = this.state.mode;
+    this.ui.loading(0.1, 'Loading terrain…');
+    await this.terrain.loadFar();
+    await this.city.load();
+    // wait for the blocks around the start
+    const t0 = performance.now();
+    while (true) {
+      this.terrain.stream(this.focusPoints(this.state.t));
+      const st = this.terrain.stats;
+      const want = Math.min(this.terrain.NEAR_MAX, 3) + Math.min(this.terrain.MID_MAX, 3);
+      this.ui.loading(0.15 + 0.75 * Math.min(1, (st.nearLoaded + st.midLoaded) / Math.max(1, want)), `Loading terrain… ${st.nearLoaded + st.midLoaded} blocks`);
+      if (this.terrain.settled(this.focusPoints(this.state.t))) break;
+      if (performance.now() - t0 > 120000) break;
+      await new Promise(r => setTimeout(r, 60));
+    }
+    this.features.sync();
+    this.ui.loading(1, 'Ready');
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+    this.ui.build();
+    this.renderOnce();
+    this.ui.loaded();
+    this.last = performance.now();
+    this.fpsAcc = { n: 0, t: 0, fps: 0 };
+    if (!q.get('test') && q.get('autoplay') !== '0') this.play();
+    this._res(true);
+    requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  focusPoints(t) {
+    const c = this.course;
+    const d = c.distanceAt(t);
+    const pts = [];
+    const a = c.at(d); pts.push({ x: a.x, z: a.z, w: 1 });
+    const ahead = Math.min(4000, 300 + this.state.speed * 12);
+    for (const k of [0.33, 0.66, 1]) { const p = c.at(Math.min(c.total, d + ahead * k)); pts.push({ x: p.x, z: p.z, w: 1.15 }); }
+    const b = c.at(Math.max(0, d - 300)); pts.push({ x: b.x, z: b.z, w: 1.4 });
+    pts.push({ x: this.camera.position.x, z: this.camera.position.z, w: 1.2 });
+    return pts;
+  }
+
+  resize() {
+    if (this.exporter.active) return;
+    const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
+    const scale = this.resScale ?? ({ low: 0.6, medium: 0.85, high: 1 }[this.state.quality]);
+    const pr = Math.min(window.devicePixelRatio || 1, this.state.quality === 'high' ? 2 : 1.5) * scale;
+    this.setRenderSize(Math.round(w * pr), Math.round(h * pr), w, h);
+  }
+  setRenderSize(pw, ph, cssW, cssH) {
+    this.renderer.setPixelRatio(1);
+    this.renderer.setSize(pw, ph, false);
+    if (cssW) { this.renderer.domElement.style.width = cssW + 'px'; this.renderer.domElement.style.height = cssH + 'px'; }
+    this.post.setSize(pw, ph);
+    this.camera.aspect = pw / ph; this.camera.updateProjectionMatrix();
+    this.sky.starU.uPixelScale.value = 1 / Math.pow(this.camera.fov * Math.PI / 180 / ph, 2) * 1.0;
+  }
+
+  play() { this.state.playing = true; if (this.state.t >= this.tMax - 0.5) this.state.t = this.tMin; this.ui.sync(); }
+  pause() { this.state.playing = false; this.ui.sync(); }
+  seek(t) { this.state.t = Math.min(Math.max(+t, this.tMin), this.tMax); this.ui.sync(); this.dirty = true; }
+  setSpeed(x) { this.state.speed = Math.max(0.25, Math.min(1000, +x)); this.ui.sync(); }
+  stepSpeed(dir) { const i = SPEEDS.findIndex(s => s >= this.state.speed - 1e-6); const j = Math.max(0, Math.min(SPEEDS.length - 1, (i < 0 ? SPEEDS.length - 1 : i) + dir)); this.setSpeed(SPEEDS[j]); }
+  setCamera(m) { this.state.mode = m === 'first' ? 'first' : 'chase'; this.rig.mode = this.state.mode; this.rig.yaw = 0; this.rig.pitch = 0; this.ui.sync(); this.dirty = true; }
+  setLook(yaw, pitch) { this.rig.yaw = +yaw; this.rig.pitch = +pitch; this.dirty = true; }
+  setLightMode(m) { this.state.light = m === 'day' ? 'day' : 'race'; this.ui.sync(); this.dirty = true; }
+  setQuality(q) { store.set('quality', q); if (q !== this.state.quality) { this.ui.toast('Reloading at the new quality…'); setTimeout(() => location.reload(), 400); } }
+
+  /** Update everything for race time t. Pure function of (t, state, look offsets). */
+  updateScene(t, opts = {}) {
+    const st = this.state, c = this.course;
+    const d = c.distanceAt(t);
+    const p = c.at(d);
+    const [lat, lon] = worldToLL(p.x, p.z);
+    // terrain streaming first so height queries see the latest blocks
+    if (!opts.noStream) this.terrain.stream(this.focusPoints(t));
+    const span = c.inSpan(d);
+    let ry = p.y;
+    if (!span && this.terrain.hasNearAt(p.x, p.z)) ry = this.terrain.heightAt(p.x, p.z);
+    const sky = this.sky.update(t, lat, lon, Math.max(0, this.camera.position.y), st.light);
+    const L = lighting(sky, st.light);
+    this.light = L;
+    const E = L.exposure;
+    const U = this.terrain.uniforms;
+    U.uExposure.value = E;
+    U.uLightsOn.value = L.lightsOn;
+    U.uSunE.value.set(L.sunE[0] * E, L.sunE[1] * E, L.sunE[2] * E);
+    U.uSkyE.value.set(L.ambient[0] * E, L.ambient[1] * E, L.ambient[2] * E);
+    U.uTime.value = t;
+    // three.js lights for meshes
+    const sd = sky.sunDir;
+    this.sun.position.set(p.x + sd[0] * 1000, p.y + sd[1] * 1000, p.z + sd[2] * 1000); this.sun.target.position.set(p.x, p.y, p.z);
+    const se = Math.max(L.sunE[0], L.sunE[1], L.sunE[2]) || 1;
+    this.sun.color.setRGB(L.sunE[0] / se, L.sunE[1] / se, L.sunE[2] / se); this.sun.intensity = sd[1] > -0.01 ? se * E : 0;
+    const ae = Math.max(...L.ambient) || 1;
+    this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB(0.25 * L.ambient[0] / ae, 0.27 * L.ambient[1] / ae, 0.22 * L.ambient[2] / ae);
+    this.hemi.intensity = ae * E;
+    // runner
+    const vel = c.stream('vel', t), grade = c.stream('grade', t);
+    const R = this.runner;
+    R.root.position.set(p.x, ry, p.z);
+    const fr = this.rig.frame(t, 1);
+    R.root.rotation.set(0, Math.atan2(-p.hx, -p.hz), 0);
+    R.pose(c.gaitPhase(t), vel, grade, st.speed);
+    R.root.updateMatrixWorld(true);
+    // camera
+    this.rig.update(t, st.speed, ry, c.gaitPhase(t), st.speed <= 4);
+    R.root.visible = st.mode === 'chase';
+    // headlamp (both modes): world-space spot for meshes + terrain/water uniforms
+    const head = L.headOn ? HEADLAMP_CD : 0;
+    R.spot.intensity = head * E; R.lampMat.emissiveIntensity = head ? 2000 * E : 0;
+    R.beamMat.uniforms.uI.value = head ? Math.min(0.6, 0.05 * Math.sqrt(E)) : 0;
+    const hp = new THREE.Vector3(), hd = new THREE.Vector3();
+    if (st.mode === 'first') {
+      hp.copy(this.camera.position).add(new THREE.Vector3(0, -0.05, 0));
+      // lamp points where the head points (yaw of view, pitched down)
+      this.camera.getWorldDirection(hd); hd.y -= 0.32; hd.normalize();
+    } else {
+      R.lampAnchor.getWorldPosition(hp);
+      R.spotTarget.getWorldPosition(hd); hd.sub(hp).normalize();
+    }
+    U.uHeadPos.value.copy(hp); U.uHeadDir.value.copy(hd);
+    U.uHead.value.set(head * E, head * E * 0.96, head * E * 0.9, Math.cos(0.42));
+    U.uHeadInner.value = Math.cos(0.16);
+    // other systems
+    this.water.update(this.camera, t);
+    this.city.update(t, L, p);
+    this.features.update(t, L, p);
+    this.landmarks.update(t, L, p, d);
+    this.terrain.update(this.camera);
+    this.post.bloomStrength = 0.06 + 0.22 * L.night;
+    // info for HUD / API
+    this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
+  }
+
+  renderOnce(target = null) {
+    this.updateScene(this.state.t);
+    this.post.render(this.scene, this.camera, this.state.t, target);
+    this.ui.hud(this.info);
+  }
+
+  loop(ts) {
+    requestAnimationFrame((x) => this.loop(x));
+    if (this.exporter.active) return;
+    const dt = Math.min(0.25, (ts - this.last) / 1000); this.last = ts;
+    const st = this.state;
+    if (st.playing) {
+      st.t += dt * st.speed;
+      if (st.t >= this.tMax) { st.t = this.tMax; this.pause(); }
+    }
+    this.renderOnce();
+    // fps + automatic resolution scaling
+    const a = this.fpsAcc; a.n++; a.t += dt;
+    if (a.t > 1) {
+      a.fps = a.n / a.t; a.n = 0; a.t = 0;
+      if (this.autoScale !== false) {
+        const cur = this.resScale ?? ({ low: 0.6, medium: 0.85, high: 1 }[st.quality]);
+        let next = cur;
+        if (a.fps < 40 && cur > 0.5) next = Math.max(0.5, cur - 0.1);
+        else if (a.fps > 58 && cur < 1) next = Math.min(1, cur + 0.05);
+        if (Math.abs(next - cur) > 0.01) { this.resScale = next; this.resize(); }
+      }
+    }
+  }
+
+  getState() {
+    const i = this.info || {}; const r = this.renderer.info;
+    return {
+      t: this.state.t, playing: this.state.playing, speed: this.state.speed, camera: this.state.mode, light: this.state.light,
+      distance: i.d, lat: i.lat, lon: i.lon, world: i.p ? { x: i.p.x, y: i.ry, z: i.p.z } : null, trackY: i.p?.y,
+      sunAlt: i.sky?.sunAlt, sunAz: i.sky?.sunAz, phase: i.sky ? twilightPhase(i.sky.sunAlt) : null, exposure: i.L?.exposure,
+      cameraPos: this.camera.position.toArray(), terrainUnderCamera: this.terrain.heightAt(this.camera.position.x, this.camera.position.z),
+      tiles: { near: this.terrain.near.slots.filter(s => s.state === 'ready').map(s => s.name), mid: this.terrain.mid.slots.filter(s => s.state === 'ready').map(s => s.name), loads: this.terrain.stats.loads, unloads: this.terrain.stats.unloads },
+      drawCalls: r.render.calls, triangles: r.render.triangles, terrainPatches: this.terrain.stats.instances,
+      landmarks: this.landmarks.active(), features: this.features.stats(), gait: i.gait, fps: this.fpsAcc?.fps,
+      builtKm: this.builtKm, tRange: [this.tMin, this.tMax],
+    };
+  }
+}
+
+const app = new App();
+window.BA = {
+  ready: app.ready,
+  seek: (t) => app.seek(t), play: () => app.play(), pause: () => app.pause(), setSpeed: (x) => app.setSpeed(x),
+  setCamera: (m) => app.setCamera(m), setLook: (y, p) => app.setLook(y, p), setLightMode: (m) => app.setLightMode(m),
+  getState: () => app.getState(), renderOnce: () => { app.renderOnce(); return app.getState(); },
+  settle: async (ms = 60000) => { const t0 = performance.now(); while (!app.terrain.settled(app.focusPoints(app.state.t)) || !app.features.settled()) { app.updateScene(app.state.t); if (performance.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 50)); } app.features.sync(); return true; },
+  exportVideo: (opts) => app.exporter.run(opts), app,
+};
+app.boot().catch(err => { console.error(err); app.ui?.loading(1, 'Failed to start: ' + (err && err.message || err)); app._rej(err); });

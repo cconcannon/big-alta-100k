@@ -1,0 +1,107 @@
+// Procedural runner figure (placeholder kit: neutral colours, cap, hydration vest,
+// headlamp) with a cadence-driven run cycle and a power-hike gait.
+import * as THREE from 'three';
+
+function capsule(r, len, mat) {
+  const g = new THREE.CapsuleGeometry(r, len, 4, 8);
+  g.translate(0, -len / 2 - r * 0.2, 0); // pivot at the top
+  const m = new THREE.Mesh(g, mat); m.castShadow = true; return m;
+}
+
+export class Runner {
+  constructor() {
+    const skin = new THREE.MeshStandardMaterial({ color: 0xc89a7c, roughness: 0.7 });
+    const top = new THREE.MeshStandardMaterial({ color: 0x5d6f7e, roughness: 0.85 });  // slate tee
+    const shorts = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.9 });
+    const vest = new THREE.MeshStandardMaterial({ color: 0x9aa29a, roughness: 0.8 });
+    const cap = new THREE.MeshStandardMaterial({ color: 0xd8d4cc, roughness: 0.8 });
+    const shoe = new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.6 });
+    const sock = new THREE.MeshStandardMaterial({ color: 0xe6e2da, roughness: 0.9 });
+    this.lampMat = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffffff, emissiveIntensity: 0 });
+    this.root = new THREE.Group();
+    this.body = new THREE.Group(); this.root.add(this.body);
+    this.pelvis = new THREE.Group(); this.pelvis.position.y = 0.95; this.body.add(this.pelvis);
+    const hips = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.12, 4, 8).rotateZ(Math.PI / 2), shorts); hips.castShadow = true; this.pelvis.add(hips);
+    this.torso = new THREE.Group(); this.torso.position.y = 0.05; this.pelvis.add(this.torso);
+    const chest = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.34, 4, 10), top); chest.position.y = 0.27; chest.scale.set(1, 1, 0.72); chest.castShadow = true; this.torso.add(chest);
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.32, 0.09), vest); pack.position.set(0, 0.33, 0.14); pack.castShadow = true; this.torso.add(pack);
+    for (const s of [-1, 1]) { const strap = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.3, 0.05), vest); strap.position.set(0.09 * s, 0.33, -0.11); this.torso.add(strap);
+      const flask = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.12, 8), new THREE.MeshStandardMaterial({ color: 0x9ab0c0, roughness: 0.3 })); flask.position.set(0.09 * s, 0.38, -0.14); this.torso.add(flask); }
+    this.neck = new THREE.Group(); this.neck.position.y = 0.55; this.torso.add(this.neck);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 10), skin); head.position.y = 0.12; head.scale.set(0.95, 1.1, 1); head.castShadow = true; this.neck.add(head);
+    const capC = new THREE.Mesh(new THREE.SphereGeometry(0.112, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), cap); capC.position.y = 0.15; this.neck.add(capC);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 12, 1, false, 0, Math.PI), cap); brim.rotation.y = Math.PI / 2; brim.position.set(0, 0.155, -0.08); brim.scale.set(1, 1, 1.2); this.neck.add(brim);
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.108, 0.008, 6, 20), shorts); band.rotation.x = Math.PI / 2; band.position.y = 0.13; this.neck.add(band);
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.03, 0.025), this.lampMat); lamp.position.set(0, 0.13, -0.11); this.neck.add(lamp);
+    this.lampAnchor = new THREE.Object3D(); this.lampAnchor.position.set(0, 0.13, -0.13); this.neck.add(this.lampAnchor);
+    this.limbs = {};
+    for (const s of [-1, 1]) {
+      const side = s < 0 ? 'L' : 'R';
+      const sh = new THREE.Group(); sh.position.set(0.2 * s, 0.47, 0); this.torso.add(sh);
+      const ua = capsule(0.045, 0.24, top); sh.add(ua);
+      const el = new THREE.Group(); el.position.y = -0.3; sh.add(el);
+      const fa = capsule(0.04, 0.22, skin); el.add(fa);
+      const hip = new THREE.Group(); hip.position.set(0.1 * s, -0.02, 0); this.pelvis.add(hip);
+      const th = capsule(0.075, 0.3, shorts); hip.add(th);
+      const kn = new THREE.Group(); kn.position.y = -0.42; hip.add(kn);
+      const sk = capsule(0.055, 0.34, skin); kn.add(sk);
+      const so = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.045, 0.1, 8), sock); so.position.y = -0.38; kn.add(so);
+      const an = new THREE.Group(); an.position.y = -0.45; kn.add(an);
+      const sh2 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.07, 0.27), shoe); sh2.position.set(0, -0.02, -0.05); sh2.castShadow = true; an.add(sh2);
+      this.limbs[side] = { sh, el, hip, kn, an };
+    }
+    this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
+    // headlamp: real spot light for meshes + a faint visible beam cone
+    this.spot = new THREE.SpotLight(0xfff4e6, 0, 80, 0.42, 0.55, 2);
+    this.spot.position.set(0, 0, 0);
+    this.lampAnchor.add(this.spot);
+    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -0.35, -1); this.lampAnchor.add(this.spotTarget);
+    this.spot.target = this.spotTarget;
+    const coneG = new THREE.ConeGeometry(Math.tan(0.36) * 9, 9, 24, 1, true); coneG.translate(0, -4.5, 0); coneG.rotateX(-Math.PI / 2 + 0.0);
+    this.beamMat = new THREE.ShaderMaterial({
+      uniforms: { uI: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: `varying float vD; varying vec3 vN; varying vec3 vV; void main(){ vD = -position.z; vec4 mv = modelViewMatrix*vec4(position,1.0); vV = normalize(-mv.xyz); vN = normalize(normalMatrix*normal); gl_Position = projectionMatrix*mv; }`,
+      fragmentShader: `uniform float uI; varying float vD; varying vec3 vN; varying vec3 vV; void main(){ float f = exp(-vD*0.32) * (1.0 - smoothstep(0.0, 9.0, vD)); float rim = pow(1.0 - abs(dot(vN, vV)), 1.5); gl_FragColor = vec4(vec3(1.0,0.96,0.88) * uI * f * (0.25 + 0.75*(1.0-rim)), 1.0); }`,
+    });
+    this.beam = new THREE.Mesh(coneG, this.beamMat);
+    this.beam.rotation.x = -0.33; // aim slightly down
+    this.lampAnchor.add(this.beam);
+    this.beam.renderOrder = 10;
+  }
+
+  /** pose for race time t. speed m/s, grade %, hike flag; phase in cycles */
+  pose(phase, speed, grade, playbackSpeed) {
+    const L = this.limbs;
+    const hike = speed < 1.55 && grade > 6 || speed < 1.15;
+    const run = !hike && speed > 0.4;
+    const ph = phase * Math.PI * 2;
+    const amp = run ? Math.min(1, 0.55 + speed * 0.12) : (speed > 0.2 ? 0.5 : 0.08);
+    const lean = run ? 0.12 + Math.max(0, grade) * 0.004 : (hike ? 0.32 + Math.min(0.2, Math.max(0, grade) * 0.008) : 0.05);
+    this.pelvis.rotation.x = -lean * 0.4;
+    this.torso.rotation.x = -lean * 0.8;
+    this.neck.rotation.x = lean * 0.7;
+    for (const [side, sgn] of [['L', 1], ['R', -1]]) {
+      const p = ph + (sgn > 0 ? 0 : Math.PI);
+      const s = Math.sin(p), c = Math.cos(p);
+      if (run) {
+        L[side].hip.rotation.x = -(0.15 + 0.62 * s) * amp - 0.1;
+        L[side].kn.rotation.x = (0.35 + 0.95 * Math.max(0, -Math.sin(p - 0.9))) * amp + 0.2;
+        L[side].an.rotation.x = -0.15 * c;
+        L[side].sh.rotation.x = (0.55 * s) * amp + 0.05;
+        L[side].el.rotation.x = -1.35;
+      } else {
+        L[side].hip.rotation.x = -(0.15 + 0.38 * s) * amp - lean * 0.5;
+        L[side].kn.rotation.x = (0.25 + 0.5 * Math.max(0, -Math.sin(p - 0.6))) * amp + 0.15;
+        L[side].an.rotation.x = 0.1 * c;
+        // power hike: hands push on the thighs
+        L[side].sh.rotation.x = hike ? 0.55 - 0.25 * s : 0.3 * s * amp;
+        L[side].el.rotation.x = hike ? -0.55 : -0.5;
+      }
+      L[side].sh.rotation.z = 0.12 * sgn;
+    }
+    const bob = run ? Math.abs(Math.sin(ph)) * 0.05 * amp : Math.abs(Math.sin(ph)) * 0.015;
+    this.body.position.y = bob - (run ? 0.02 : 0.03) - lean * 0.08;
+    this.gait = hike ? 'hike' : (run ? 'run' : 'walk');
+    return this.gait;
+  }
+}
