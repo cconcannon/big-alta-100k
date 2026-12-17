@@ -14,6 +14,8 @@ San Francisco skyline (segment 1) and the Sir Francis Drake Boulevard bridge ove
 (segment 6, km 73.2). Terrain, trees, shrubs, buildings, inland water and footbridges are drawn from the data along
 the whole course. Parts of the timeline whose data is not built would be hatched and cannot be selected.
 
+**Live:** <https://cconcannon.github.io/big-alta-100k/> (GitHub Pages, served from the `gh-pages` branch).
+
 ## Build and run
 
 ```sh
@@ -22,6 +24,11 @@ python3 pipeline/build.py --km 0 98.65     # whole course -> data/out/ (download
 npm install && npm run build                # -> dist/index.html + dist/data/
 npm run serve                               # http://localhost:8642 (strict CSP (content security policy) header, like the host)
 ```
+
+`dist/` is a plain static folder with relative paths and no external requests, so it can be hosted anywhere.
+`tools/deploy_pages.sh` commits the current `dist/` (plus `.nojekyll`) to the `gh-pages` branch and pushes it;
+GitHub Pages serves that branch's root. Run `npm run build` first. The published data includes the GPS track,
+timestamps and heart rate from `data/raw/strava_streams.json`.
 
 * The current whole-course build is about 264 files, about 127 MiB in `dist/`; the download cache in
   `data/cache/` is about 7.9 GB.
