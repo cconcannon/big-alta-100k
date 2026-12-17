@@ -21,8 +21,8 @@ const POSTS = [[37.829, 37.8375, -122.4825, -122.4715], [37.8295, 37.8365, -122.
 const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b => la > b[0] && la < b[1] && lo > b[2] && lo < b[3]); };
 
 const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu';
-const NEAR_BUDGET = 420, MID_BUDGET = 3000, FAR_BUDGET = 12000;     // tree instances in the view cone
-const SNEAR_BUDGET = 420, SMID_BUDGET = 2600;                       // shrub / understory instances
+const NEAR_BUDGET = 400, MID_BUDGET = 2600, FAR_BUDGET = 9000;      // tree instances in the view cone
+const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
 const FAR_R = 3200, SHRUB_FAR = 150;
 const F_EDGE = 1, F_RIDGE = 2, F_SUB = 4, F_TRAIL = 8;

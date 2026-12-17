@@ -93,7 +93,7 @@ const A = {
   piBark: lin(0.10, 0.07, 0.05), piLeaf: [lin(0.05, 0.095, 0.042), lin(0.058, 0.105, 0.048), lin(0.046, 0.088, 0.04)],
   scrub: [lin(0.11, 0.135, 0.065), lin(0.095, 0.125, 0.055), lin(0.13, 0.15, 0.08), lin(0.10, 0.13, 0.06)],
   chap: [lin(0.075, 0.095, 0.05), lin(0.085, 0.10, 0.06), lin(0.07, 0.085, 0.045)], manz: lin(0.25, 0.06, 0.035),
-  ceanFl: lin(0.30, 0.34, 0.62), ceanLeaf: lin(0.05, 0.09, 0.04),
+  ceanFl: lin(0.17, 0.19, 0.30), ceanLeaf: lin(0.05, 0.09, 0.04),
   fern: [lin(0.06, 0.13, 0.03), lin(0.07, 0.15, 0.035)], huck: [lin(0.045, 0.09, 0.035), lin(0.055, 0.10, 0.04), lin(0.09, 0.15, 0.05)],
 };
 const pick = (a, k) => a[k % a.length];
@@ -250,11 +250,11 @@ function scrub(lod, r) {
 function chaparral(lod, r, cean) {
   // manzanita / chamise: dense rounded mass over red-barked crooked stems; ceanothus: blue bloom
   const P = [];
-  if (!lod) for (let k = 0; k < 3; k++) P.push(trunk(0.45, 0.05, 0.02, A.manz, r, (k - 1) * 0.5, 0, 0, 4, 1));
+  if (!lod) for (let k = 0; k < 3; k++) P.push(trunk(0.35, 0.05, 0.02, A.manz, r, (k - 1) * 0.5, 0, 0, 4, 1));
   for (let k = 0; k < (lod ? 2 : 5); k++) {
     const a = k * 2.2 + r(), d = k === 0 ? 0 : 0.45 + r() * 0.2;
-    const c = cean ? (k % 2 ? A.ceanFl : lin(0.2, 0.24, 0.42)) : pick(A.chap, k);
-    P.push(blob(0.52 - k * 0.03, Math.cos(a) * d, 0.55 - k * 0.04, Math.sin(a) * d, 1.2, 0.8, 1.2, k === 0 && cean ? A.ceanLeaf : c, r, 0.3, lod ? 0 : 1));
+    const c = cean ? (k % 2 ? A.ceanFl : lin(0.07, 0.10, 0.06)) : pick(A.chap, k);
+    P.push(blob(0.52 - k * 0.03, Math.cos(a) * d, 0.44 - k * 0.03, Math.sin(a) * d, 1.2, 0.95, 1.2, k === 0 && cean ? A.ceanLeaf : c, r, 0.3, lod ? 0 : 1));
   }
   return finish(P);
 }
