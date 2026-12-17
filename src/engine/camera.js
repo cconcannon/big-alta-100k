@@ -2,9 +2,9 @@
 // every smoothed quantity is an average over the course or over a window of race time around t,
 // evaluated fresh each frame, so scrubbing and offline export are exact.
 //
-// Chase: the camera rides the course line itself, an arc length `dist` behind the runner (so it
-// follows switchbacks instead of cutting across them), lifted to the chase height, with terrain
-// clearance along the line of sight. At high playback speeds its heading blends toward a
+// Chase: the camera sits `dist` behind the runner along the mean direction of the trail behind it
+// (so it follows bends instead of swinging wide, and turns through hairpins the way the runner did), lifted to the chase height, with terrain clearance along
+// the line of sight. At aid-station stops and the finish the heading of the approach is held. At high playback speeds its heading blends toward a
 // time-smoothed course heading so the view does not flick at every bend. Under forest canopy
 // (contract 2) it is held inside the trail corridor of contract 3: within 3 m of the centreline and
 // below 5 m above the ground.
@@ -14,7 +14,27 @@ import * as THREE from 'three';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const smooth = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
-const GK = [-2, -1, 0, 1, 2].map(k => [k, Math.exp(-k * k / 2)]); // Gaussian taps (sigma = 1 step)
+/** rotate unit direction (ax, az) toward (bx, bz) by fraction w of the angle between them */
+function slerpDir(ax, az, bx, bz, w) {
+  const a = Math.atan2(ax, az); let d = Math.atan2(bx, bz) - a;
+  d = ((d + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+  const r = a + d * w; return [Math.sin(r), Math.cos(r)];
+}
+/** weighted mean of an ordered sequence of directions as angles, each unwrapped against the previous one.
+ *  Averaging unit vectors instead goes through zero where the course doubles back (a hairpin, an
+ *  out-and-back), and the mean direction then flips; the unwrapped angle turns through the bend the way
+ *  the runner did. Input: flat array [x0, z0, w0, x1, z1, w1, ...]. Returns [x, z]. */
+function meanDir(v) {
+  let prev = Math.atan2(v[0], v[1]), acc = prev * v[2], ws = v[2];
+  for (let i = 3; i < v.length; i += 3) {
+    let a = Math.atan2(v[i], v[i + 1]), d = a - prev;
+    d = ((d + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+    prev += d; acc += prev * v[i + 2]; ws += v[i + 2];
+  }
+  const m = acc / ws; return [Math.sin(m), Math.cos(m)];
+}
+const GK9 = [-4, -3, -2, -1, 0, 1, 2, 3, 4].map(k => [k / 2, Math.exp(-k * k / 8)]); // finer taps, sigma = 1 unit
+const GK17 = Array.from({ length: 17 }, (_, i) => (i - 8) / 4).map(u => [u, Math.exp(-u * u / 2)]);
 
 export class CameraRig {
   constructor(camera, course, terrain, app) {
@@ -35,15 +55,14 @@ export class CameraRig {
     const s = Math.max(1, speed);
     const ahead = Math.min(120, 7 + 3.2 * Math.sqrt(s) + s * 0.15);
     // direction: average of course tangents over [d - w/2, d + ahead]
-    let fx = 0, fz = 0, n = 0;
+    const v = [];
     const back = ahead * 0.35;
     for (let k = 0; k <= 10; k++) {
       const dd = d - back + (ahead + back) * k / 10;
       const q = c.at(Math.max(0, Math.min(c.total, dd)), this._b);
-      const w = 1 - Math.abs(k / 10 - 0.45);
-      fx += q.hx * w; fz += q.hz * w; n += w;
+      v.push(q.hx, q.hz, 1 - Math.abs(k / 10 - 0.45));
     }
-    const L = Math.hypot(fx, fz) || 1; fx /= L; fz /= L;
+    const [fx, fz] = meanDir(v);
     const a = c.at(Math.max(0, d - 4), this._b).y, b = c.at(Math.min(c.total, d + ahead), this._b).y;
     const sl = (b - a) / (ahead + 4);
     return { d, x: p.x, y: p.y, z: p.z, fx, fz, slope: sl };
@@ -52,14 +71,14 @@ export class CameraRig {
   /** frame heading and slope averaged over a centred race-time window of +-2 sigma (pure in t) */
   smoothFrame(t, speed, sigma) {
     const c = this.course;
-    let fx = 0, fz = 0, sl = 0, ws = 0;
-    for (const [k, w] of GK) {
+    let sl = 0, ws = 0; const v = [];
+    for (const [k, w] of GK9) {
       const tt = Math.min(c.duration, Math.max(0, t + k * sigma));
       const g = this.frame(tt, speed);
-      fx += g.fx * w; fz += g.fz * w; sl += g.slope * w; ws += w;
+      v.push(g.fx, g.fz, w); sl += g.slope * w; ws += w;
     }
-    const L = Math.hypot(fx, fz) || 1;
-    return { fx: fx / L, fz: fz / L, slope: sl / ws };
+    const [fx, fz] = meanDir(v);
+    return { fx, fz, slope: sl / ws };
   }
 
   canopy(x, z) { return this.app?.features?.canopyCover?.(x, z) ?? 0; }
@@ -80,6 +99,9 @@ export class CameraRig {
       const f = this.frame(t, speed);
       // centred smoothing window: 0.6 s of race time at 1x, ~0.35 s of wall time at higher speeds
       const sf = this.smoothFrame(t, speed, Math.max(0.6, 0.35 * s));
+      // stops and finish: hold the heading of the approach (GPS wander while standing must not turn the view)
+      const hold = this.hold(t, s);
+      if (hold.w > 0) { const g = this.smoothFrame(hold.tRef, speed, Math.max(0.6, 0.35 * s)); [sf.fx, sf.fz] = slerpDir(sf.fx, sf.fz, g.fx, g.fz, hold.w); }
       let y = runnerY + this.eye;
       // head bob only near real time (at 5x the step rate is ~14 Hz, which reads as vibration), none when standing
       const bob = smooth(4, 1.5, s) * (1 - idle);
@@ -103,32 +125,23 @@ export class CameraRig {
     const pz0 = 1 + 0.35 * smooth(1.0, 0.65, cam.aspect);
     const dist = 6.5 * this.zoom * pz0, height = 2.6 * Math.sqrt(this.zoom) * pz0;
     const target = new THREE.Vector3(px, runnerY + 1.15, pz);
-    // course-line anchor `dist` metres of arc behind the runner. Heading = smoothed runner minus smoothed
-    // anchor, both averaged over a centred window of race time (0.45 s of wall time, at least 0.8 s), so the
-    // view follows the trail through switchbacks without copying every wiggle of the 2 m track.
-    const sig = Math.max(0.8, 0.45 * s);
-    // above 5x the anchor slides further back along the trail (the heading then spans more of each wiggle)
-    const arcBack = dist * Math.max(1, Math.sqrt(s / 5));
-    let ax = 0, az = 0, rx = 0, rz = 0, wsum = 0;
-    for (const [k, w] of GK) {
-      const dk = c.distanceAt(Math.min(c.duration, Math.max(0, t + k * sig)));
-      const r = c.at(dk, this._b); rx += r.x * w; rz += r.z * w;
-      const dd = dk - arcBack, q = c.at(Math.max(0, dd), this._b);
-      const ex = Math.min(0, dd); // metres before the start line: extrapolate along the first heading
-      ax += (q.x + q.hx * ex) * w; az += (q.z + q.hz * ex) * w; wsum += w;
-    }
-    ax /= wsum; az /= wsum; rx /= wsum; rz /= wsum;
-    let hx = rx - ax, hz = rz - az; let chord = Math.hypot(hx, hz) * dist / arcBack;
-    if (chord < 0.3) { hx = p.hx; hz = p.hz; chord = 0.3; } else { hx /= chord; hz /= chord; }
+    // Heading: the direction of the trail behind the runner (chaseDir), averaged as an unwrapped angle
+    // over a centred race-time window (sigma 0.6 s of wall time, at least 0.8 s). The camera stays a
+    // full `dist` from the runner: the old arc-length anchor came in to 3.9 m wherever the line was
+    // crumpled (stops) or bent (hairpins), and went out to 8 m where the track is longer than the
+    // distance stream.
+    let { x: hx, z: hz } = this.heading(t, speed, dist);
     // high playback speeds (20x to 100x): blend toward the time-smoothed course heading (0.6 s of wall time)
     const wS = smooth(20, 100, s);
-    let horiz = chord;
     if (wS > 0) {
       const sf = this.smoothFrame(t, speed, 0.6 * s);
-      hx = hx * (1 - wS) + sf.fx * wS; hz = hz * (1 - wS) + sf.fz * wS; const l = Math.hypot(hx, hz) || 1; hx /= l; hz /= l;
-      horiz = chord * (1 - wS) + dist * wS;
+      [hx, hz] = slerpDir(hx, hz, sf.fx, sf.fz, wS);
     }
-    horiz = Math.min(1.2 * dist, Math.max(horiz, 0.6 * dist)); // hairpins: never closer than 60% of the chase distance
+    // aid-station stops and the finish: hold the heading the runner arrived with (see hold())
+    const hold = this.hold(t, s);
+    if (hold.w > 0) { const g = this.heading(hold.tRef, speed, dist); [hx, hz] = slerpDir(hx, hz, g.x, g.z, hold.w); }
+    const chord = dist;
+    let horiz = dist;
     // canopy: how much the corridor rule applies (cover at the runner and at the anchor)
     const cover = Math.max(this.canopy(px, pz), this.canopy(px - hx * horiz, pz - hz * horiz));
     const wC = smooth(0.2, 0.4, cover);
@@ -150,8 +163,10 @@ export class CameraRig {
       }
       const offTrail = wC > 0.01 && this.lateral(pos.x, pos.z, d - dist - 30, d + 5) > latLimit;
       if (!blocked && !offTrail) break;
-      // pull in first (keeps the horizon in frame), then lift the orbit elevation
-      if (offTrail || iter < 3) R *= 0.84; else { dir.y += 0.1; dir.normalize(); }
+      // blocked line of sight: alternately lift the orbit elevation and pull in. Pulling in alone (the old
+      // order) put the camera 4 m back and 1.4 m above the ground on downhill benches (Dipsea, km 32.7),
+      // where the slope behind the runner rises into the view; lifting keeps the chase distance.
+      if (offTrail || iter % 2 === 1) R *= 0.86; else { dir.y += 0.1; dir.normalize(); }
     }
     cam.position.copy(target).addScaledVector(dir, R);
     this._clearGround(cam.position, 0.8);
@@ -165,11 +180,64 @@ export class CameraRig {
     // with a user yaw the view centres on the runner; blend so dragging starts smoothly
     // portrait screens (phones): aim at the runner itself so it sits mid-screen, above the transport bar
     const wy = Math.max(smooth(0, 25, Math.abs(this.yaw)), smooth(1.0, 0.65, cam.aspect));
-    look.lerp(target, wy);
+    // while standing at a stop aim half way to the runner itself: it sits higher, clear of the transport bar
+    look.lerp(target, Math.max(wy, 0.5 * hold.w));
     cam.lookAt(look);
     cam.updateMatrixWorld();
-    this.debug = { chord, horiz, R, cover, wC, wS };
+    this.debug = { chord, horiz, R, cover, wC, wS, hold: hold.w };
     return { d, x: px, y: p.y, z: pz, fx: hx, fz: hz };
+  }
+
+  /** unit chase direction at race time t (no hold): the mean direction of the trail behind the runner.
+   *  The stretch runs from 4 m ahead back to where the line first gets 0.6 x `dist` from the runner in a
+   *  straight line (searched over at most 3 x dist of arc; shorter stretches lag more round hairpins), so a line that folds back on itself (GPS wander at a stop,
+   *  a track longer or shorter than the distance stream) still gives a real stretch of trail.
+   *  Node tangents along it are averaged as unwrapped angles, weighted toward the runner (0.3 -> 1), so
+   *  a hairpin turns the view the way the runner turned instead of cancelling to a random direction. */
+  chaseDir(t, dist) {
+    const c = this.course;
+    const dk = c.distanceAt(Math.min(c.duration, Math.max(0, t)));
+    const r = c.at(dk, this._b), rx = r.x, rz = r.z;
+    const step = dist > 10 ? 1.0 : 0.5, q = this._c;
+    let back = 3 * dist;
+    for (let b = step; b <= 3 * dist; b += step) {
+      const dd = dk - b; c.at(Math.max(0, dd), q);
+      const ex = Math.min(0, dd); // metres before the start line: extrapolate along the first heading
+      if (Math.hypot(q.x + q.hx * ex - rx, q.z + q.hz * ex - rz) >= 0.6 * dist) { back = b; break; }
+    }
+    const v = [], n = 12;
+    for (let k = 0; k <= n; k++) {
+      const u = k / n; c.at(Math.min(c.total, Math.max(0, dk - back + (back + 4) * u)), q);
+      v.push(q.hx, q.hz, 0.3 + 0.7 * u);
+    }
+    const [x, z] = meanDir(v); return { x, z };
+  }
+
+  /** time-smoothed chase heading at t (the same window as update), without the stop hold */
+  heading(t, speed, dist) {
+    const s = Math.max(1, speed), sig = Math.max(0.8, 0.6 * s);
+    const v = [];
+    for (const [k, w] of GK17) { const g = this.chaseDir(t + k * sig, dist); v.push(g.x, g.z, w); }
+    const [x, z] = meanDir(v); return { x, z };
+  }
+
+  /** Stops and finish: weight (0..1) of the held view and the race time whose heading is held. The held
+   *  heading is the one at 2 s before arrival (the runner still moving), so GPS wander while standing
+   *  cannot turn the view; it ramps in over the last seconds of the approach and out after leaving
+   *  (max(3 s, 1.2 s of wall time) of race time each way). Pure in t. */
+  hold(t, speed) {
+    const c = this.course, R = Math.max(3, 1.2 * Math.max(1, speed));
+    const list = (c.stops || []).map(st => [st.t0, st.t1]);
+    list.push([c.duration - 0.5, Infinity]);
+    let best = { w: 0, tRef: t };
+    for (const [t0, t1] of list) {
+      let w = 0;
+      if (t >= t0 && t <= t1) w = 1;
+      else if (t < t0 && t > t0 - R) w = smooth(t0 - R, t0, t);
+      else if (t > t1 && t < t1 + R) w = smooth(t1 + R, t1, t);
+      if (w > best.w) best = { w, tRef: t0 - 2 };
+    }
+    return best;
   }
 
   _clearGround(p, m) {
