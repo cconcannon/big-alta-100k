@@ -165,7 +165,7 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path, out ve
   if (l >= 0 && w > 0.0) {
     vec2 uv = q / uGrid.x;
     vec4 c = texture(tNearC, vec3(uv, float(l)));
-    vec3 cm = textureLod(tNearC, vec3(uv, float(l)), 3.0).rgb; // ~8 m local mean
+    vec3 cm = textureLod(tNearC, vec3(uv, float(l)), 4.0).rgb; // ~16 m local mean
     albM = mix(albedo, cm, w);
     albedo = mix(albedo, c.rgb, w);
     path = c.a * w;
@@ -247,8 +247,8 @@ void main() {
   alb /= mix(1.0, baked, 0.5 * uDayF);
   {
     float la = dot(alb, vec3(0.2126, 0.7152, 0.0722)), lm = dot(albM, vec3(0.2126, 0.7152, 0.0722));
-    float lift = clamp(lm / max(la, 1e-4), 1.0, 1.8);
-    alb *= mix(1.0, lift, 0.35 * uDayF * (1.0 - path));
+    float lift = clamp(lm / max(la, 1e-4), 1.0, 2.2);
+    alb *= mix(1.0, lift, 0.55 * uDayF * (1.0 - path));
     // March greens: the colour-matched imagery is over-saturated on lush grass; pull it toward an olive green
     float l2 = dot(alb, vec3(0.2126, 0.7152, 0.0722));
     float grn = clamp((alb.g - max(alb.r, alb.b)) / max(l2, 1e-4) * 2.0, 0.0, 1.0);
@@ -312,7 +312,8 @@ void main() {
     float lv; float lich = pebbles(p, 7.0, 0.3, 0.4, fw, lv);
     rocky = mix(rocky, vec3(0.42, 0.40, 0.30), lich * 0.5);
     // beach sand: bright, unsaturated, near sea level; wet and darker below the swash line
-    float sand = smoothstep(0.10, 0.17, lum) * smoothstep(0.35, 0.2, sat) * smoothstep(9.0, 4.0, vWorld.y) * (1.0 - path);
+    float sandRaw = smoothstep(0.10, 0.17, lum) * smoothstep(0.35, 0.2, sat) * smoothstep(9.0, 4.0, vWorld.y);
+    float sand = sandRaw * (1.0 - path);
     vec3 sandC = min(alb, vec3(0.34, 0.31, 0.26)) * (0.92 + 0.16 * n3) * (1.0 + 0.04 * sin(dot(p, vec2(0.9, 2.3)) * 3.0 + n1 * 4.0) * aaf(1.2, fw));
     float wetSand = sand * smoothstep(1.9, 1.2, vWorld.y);
     sandC = mix(sandC, sandC * vec3(0.5, 0.52, 0.55), wetSand);
@@ -323,9 +324,12 @@ void main() {
     if (tCode > 0.5) {
       float W = tCode < 1.5 ? 2.5 : (tCode < 2.5 ? 1.8 : (tCode < 3.5 ? 0.65 : (tCode < 4.5 ? 0.75 : 0.9)));
       float edge = W + (n2 - 0.5) * (tCode < 1.5 || tCode > 4.5 ? 0.04 : 0.35);
-      float inside = 1.0 - smoothstep(edge - 0.08 - fw, edge + 0.08 + fw, abs(tLat));
+      // limited to the path mask (the course is burned into it): GPS wander at aid stations stays off the grass
+      float inside = (1.0 - smoothstep(edge - 0.08 - fw, edge + 0.08 + fw, abs(tLat))) * smoothstep(0.1, 0.45, path);
       vec3 nt = n;
       vec3 tc = trailSurface(tCode, tLat, tAl, p, alb, fw, nt);
+      // unpaved: where the imagery already shows bare ground, keep its tone (sand, pale serpentine, dark loam)
+      if (tCode > 1.5) { tc = mix(tc, alb * (0.8 + 0.4 * n3) * (0.9 + 0.2 * n4), 0.6 * (1.0 - green)); tc = mix(tc, sandC * 0.92, sandRaw); }
       d = mix(d, tc, inside);
       n = normalize(mix(n, nt, inside));
       // trampled verge: shorter, browner grass just outside the tread

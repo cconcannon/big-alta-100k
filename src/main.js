@@ -194,7 +194,7 @@ class App {
     this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB((0.25 * L.ambient[0] * gN + Eg[0]) / ae, (0.27 * L.ambient[1] * gN + Eg[1]) / ae, (0.22 * L.ambient[2] * gN + Eg[2]) / ae);
     this.hemi.intensity = ae * E;
     this.updateShadows(sky, L, p);
-    { const g = 0.06 * E / Math.PI; setWindowGlass(L.ambient[0] * g, L.ambient[1] * g, L.ambient[2] * g); } // panes: ~6 % of the sky radiance (skyE / pi)
+    { const g = 0.3 * E / Math.PI; setWindowGlass(L.ambient[0] * g * L.dayF, L.ambient[1] * g * L.dayF, L.ambient[2] * g * L.dayF, L.dayF); } // panes: ~8 % sky reflection + dim interior seen through the glass, ~30 % of skyE / pi (sky near the horizon is 2-3x brighter than skyE / pi)
     // runner
     const vel = c.stream('vel', t);
     // grade from the DEM-derived track profile (20 m baseline), not the GPS stream

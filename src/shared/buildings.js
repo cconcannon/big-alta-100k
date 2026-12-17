@@ -7,16 +7,17 @@ function area2(pts) { let a = 0; for (let i = 0; i < pts.length; i++) { const p 
 // Every window is drawn: lit ones glow at night (warm vertex colour x uLit); by day all read as dark glass
 // reflecting the sky (uGlass: pre-exposed ~8 % sky reflection seen through a darker frame / interior).
 export const WINDOW_MAT = new THREE.ShaderMaterial({
-  uniforms: { uLit: { value: 0 }, uGlass: { value: new THREE.Color(0, 0, 0) } },
+  uniforms: { uLit: { value: 0 }, uGlass: { value: new THREE.Color(0, 0, 0) }, uDay: { value: 0 } },
   vertexShader: `attribute float lit; varying vec3 vC; varying float vL;
 #include <common>
 #include <logdepthbuf_pars_vertex>
 void main(){ vC = color; vL = lit; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
 #include <logdepthbuf_vertex>
 }`,
-  fragmentShader: `uniform float uLit; uniform vec3 uGlass; varying vec3 vC; varying float vL;
+  fragmentShader: `uniform float uLit; uniform vec3 uGlass; uniform float uDay; varying vec3 vC; varying float vL;
 #include <logdepthbuf_pars_fragment>
 void main(){
+  if (vL < 0.5 && uDay < 0.5) discard; // unlit panes are only drawn by day (the approved night look has none)
 #include <logdepthbuf_fragment>
   gl_FragColor = vec4(uGlass + vC * uLit * vL, 1.0); }`,
   vertexColors: true, side: THREE.DoubleSide,
@@ -24,7 +25,7 @@ void main(){
 let winLit = 0, winGlass = 0;
 export function setWindowLight(v) { winLit = v; WINDOW_MAT.uniforms.uLit.value = v; WINDOW_MAT.visible = winLit > 1e-4 || winGlass > 1e-4; }
 /** daytime glass: rgb pre-exposed radiance of the sky seen in the panes */
-export function setWindowGlass(r, g, b) { WINDOW_MAT.uniforms.uGlass.value.setRGB(r, g, b); winGlass = Math.max(r, g, b); WINDOW_MAT.visible = winLit > 1e-4 || winGlass > 1e-4; }
+export function setWindowGlass(r, g, b, day = 1) { WINDOW_MAT.uniforms.uDay.value = day; WINDOW_MAT.uniforms.uGlass.value.setRGB(r, g, b); winGlass = Math.max(r, g, b); WINDOW_MAT.visible = winLit > 1e-4 || winGlass > 1e-4; }
 function hash2(x, y) { const n = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453; return n - Math.floor(n); }
 
 /** buildings: [{p:[[x,z]], y, h, roof, rc, wc, style}] in world metres. Returns a Group (walls+roofs, lit windows).
