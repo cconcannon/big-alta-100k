@@ -84,7 +84,10 @@ void main(){
   vec2 fr = fract(vec2(wx, wy));
   float isWin = step(0.15, fr.x) * step(fr.x, 0.85) * step(0.25, fr.y) * step(fr.y, 0.8) * step(0.2, 1.0 - abs(N.y));
   float lit = step(0.62, h21(cell + floor(vW.xz / 40.0)));
-  col += isWin * lit * uWin * mix(vec3(1.0, 0.85, 0.62), vec3(0.85, 0.92, 1.0), h21(cell.yx));
+  // distant facades: replace sub-pixel window grid by its average (no moire)
+  float aa = clamp(max(fwidth(wx), fwidth(wy)) * 1.5 - 0.4, 0.0, 1.0);
+  float wl = mix(isWin * lit, 0.15 * step(0.2, 1.0 - abs(N.y)), aa);
+  col += wl * uWin * mix(vec3(1.0, 0.85, 0.62), vec3(0.85, 0.92, 1.0), h21(cell.yx));
   #endif
   float dist = distance(vW, uCam);
   float hAvg = max(0.0, 0.5 * (vW.y + uCam.y));

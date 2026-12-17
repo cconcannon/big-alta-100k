@@ -158,6 +158,7 @@ export class UI {
     if (i.vel > 0.3) { const sMi = 1609.344 / i.vel, sKm = 1000 / i.vel; $('hPace').textContent = `${Math.floor(sMi / 60)}:${pad(sMi % 60)}/mi`; $('hPaceKm').textContent = `${Math.floor(sKm / 60)}:${pad(sKm % 60)}/km`; }
     else { $('hPace').textContent = 'stopped'; $('hPaceKm').textContent = ''; }
     $('hHr').textContent = `${Math.round(c.stream('hr', t))} bpm`;
+    const cad = c.stream('cad', t); $('hCad').textContent = cad > 5 ? `${Math.round(cad)} spm` : '–';
     $('hGrade').textContent = `${i.grade >= 0 ? '+' : ''}${i.grade.toFixed(1)}%`;
     const s = i.sky;
     $('hSun').textContent = `${s.sunAlt.toFixed(1)}° · ${s.sunAz.toFixed(0)}°`;

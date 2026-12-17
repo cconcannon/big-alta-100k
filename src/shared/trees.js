@@ -17,13 +17,13 @@ function blob(r, x, y, z, sx, sy, sz, c, rr, detail = 0) {
   for (let i = 0; i < p.count; i++) { const k = 0.82 + rr() * 0.36; p.setXYZ(i, p.getX(i) * k, p.getY(i) * k, p.getZ(i) * k); }
   g.scale(sx * r, sy * r, sz * r); g.translate(x, y, z);
   g.deleteAttribute('uv');
-  return colorize(g.toNonIndexed(), c, 0.25, rr);
+  return colorize(g.index ? g.toNonIndexed() : g, c, 0.25, rr);
 }
 function trunk(h, r0, r1, c, rr, lean = 0) {
   const g = new THREE.CylinderGeometry(r1, r0, h, 5, 1, true);
   g.translate(0, h / 2, 0); if (lean) g.rotateZ(lean);
   g.deleteAttribute('uv');
-  return colorize(g.toNonIndexed(), c, 0.15, rr);
+  return colorize(g.index ? g.toNonIndexed() : g, c, 0.15, rr);
 }
 function finish(parts) {
   const g = mergeGeometries(parts.map(p => { p.deleteAttribute('normal'); return p; }));

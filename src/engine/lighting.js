@@ -2,7 +2,8 @@
 // Units: illuminance in lux, radiance in cd/m2. All values handed to shaders and
 // three.js lights are pre-multiplied by the exposure so the HDR target stays in range.
 export const HEADLAMP_CD = 650;          // centre intensity of the headlamp (cd) -- ~200 lm trail lamp
-export const NIGHT_FILL_LUX = 0.11;      // visibility aid: soft bluish fill (~ half-moon light), documented in README
+export const NIGHT_FILL_LUX = 0.5;       // visibility aid: soft bluish fill (~2x full-moon light), documented in README
+export const HEADLAMP_ADAPT = 0.25;      // cd/m2 the eye adapts to while the headlamp pool is in view
 
 export function lighting(sky, mode) {
   const sunE = sky.sunE, skyE = sky.skyE;
@@ -10,13 +11,26 @@ export function lighting(sky, mode) {
   // night fill fades out through civil twilight
   const night = Math.min(1, Math.max(0, (-sky.sunAlt - 2) / 6));
   const fill = mode === 'day' ? 0 : NIGHT_FILL_LUX * night;
-  const ambient = [skyE[0] + fill * 0.62, skyE[1] + fill * 0.78, skyE[2] + fill * 1.0];
-  const Eh = (sunE[1] * sunUp) + ambient[1];
+  let ambient = [skyE[0] + fill * 0.62, skyE[1] + fill * 0.78, skyE[2] + fill * 1.0];
+  // mesopic vision: colour saturation of dim skylight drops (3-band sky over-saturates twilight hues)
+  const Y = 0.2126 * ambient[0] + 0.7152 * ambient[1] + 0.0722 * ambient[2];
+  const sunH = sunE[1] * sunUp;
+  const des = mode === 'day' ? 0 : 0.55 * Math.min(1, Math.max(0, 1 - Math.log10(1 + (sunH + Y) / 20) / 2));
+  ambient = ambient.map(v => v + (Y - v) * des);
+  const Eh = sunH + ambient[1];
   // adaptation luminance of a grey card, floored for mesopic night vision
   const Lscene = Eh * 0.18 / Math.PI;
-  const La = Math.max(Lscene, 0.006);
-  let exposure = 0.2 / La;
-  if (mode === 'day') exposure = 0.2 / Math.max(Lscene, 1);
+  // perceptual key: dim scenes are shown darker than a mid-grey day scene
+  const lg = Math.log10(Math.max(Lscene, 1e-4));
+  const ks = Math.min(1, Math.max(0, (lg + 1) / 3));
+  const KEY = 0.2 * (0.55 + 0.45 * ks * ks * (3 - 2 * ks));
   const headOn = mode !== 'day' && sky.sunAlt < -4;
-  return { exposure, ambient, sunE, headOn, night, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
+  // dark-adapted exposure (no lamp) vs. lamp-adapted: the lamp pool sets adaptation at night
+  const darkExp = KEY / Math.max(Lscene, 0.006);
+  const headFade = Math.min(1, Math.max(0, (-sky.sunAlt - 4) / 2));
+  let exposure = KEY / Math.max(Lscene, HEADLAMP_ADAPT * headFade, 0.006);
+  if (mode === 'day') exposure = 0.2 / Math.max(Lscene, 1);
+  // sky/stars: partially dark-adapted (peripheral vision), so twilight and stars stay readable
+  const skyExposure = mode === 'day' ? exposure : Math.sqrt(exposure * darkExp);
+  return { exposure, skyExposure, ambient, sunE, headOn, night, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
 }

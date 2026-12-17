@@ -66,6 +66,7 @@ export class PostFX {
     const r = this.renderer;
     r.setRenderTarget(this.rt);
     r.render(scene, camera);
+    this.sceneStats = { calls: r.info.render.calls, triangles: r.info.render.triangles };
     // bloom
     let src = this.rt.texture, sw = this.w, sh = this.h;
     for (let i = 0; i < this.mips.length; i++) {

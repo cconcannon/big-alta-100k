@@ -9,7 +9,7 @@ uniform sampler2D tSkyLUT;
 uniform sampler2D tSkyLP;
 uniform vec3 uSunDirW;
 uniform float uSkyScale;
-uniform float uExposure;
+uniform float uExposure; uniform float uSkyExposure;
 uniform vec3 uNightSky;
 uniform float uLightsOn;
 #ifndef PI
@@ -61,14 +61,14 @@ void main() {
   }
   // below the horizon (seen past the terrain edge): dim towards a dark sea-haze colour
   if (d.y < 0.0) L *= exp(d.y * 12.0);
-  gl_FragColor = vec4(L * uExposure, 1.0);
+  gl_FragColor = vec4(L * uSkyExposure, 1.0);
 }`;
 
 const STAR_VS = /* glsl */`
 attribute vec3 eq;      // J2000 unit vector
 attribute vec2 magk;    // V magnitude, temperature K
 uniform mat3 uEqToWorld;
-uniform float uExposure;
+uniform float uExposure; uniform float uSkyExposure;
 uniform float uPixelScale;
 uniform float uTime;
 varying vec3 vCol;
@@ -88,7 +88,7 @@ void main() {
   float E = 2.54e-6 * pow(10.0, -0.4 * mag);
   float tw = 1.0 + 0.18 * sin(uTime * (7.0 + fract(magk.y * 0.0137) * 11.0) + magk.y);
   float L = E * uPixelScale * tw;
-  vCol = bb(magk.y) * L * uExposure;
+  vCol = bb(magk.y) * L * uSkyExposure;
   float bright = max(vCol.r, max(vCol.g, vCol.b));
   gl_PointSize = clamp(1.6 + log2(1.0 + bright) * 0.9, 1.6, 6.0);
   vCol /= (gl_PointSize * gl_PointSize / 4.0);
@@ -115,13 +115,14 @@ export class Sky {
     this.lpData = new Uint16Array(64 * 4);
     this.lpTex = new THREE.DataTexture(this.lpData, 64, 1, THREE.RGBAFormat, THREE.HalfFloatType);
     this.lpTex.magFilter = this.lpTex.minFilter = THREE.LinearFilter; this.lpTex.wrapS = THREE.RepeatWrapping;
+    this.skyExp = { value: 1 };
     this.uniforms = {
       tSkyLUT: { value: this.lutTex }, tSkyLP: { value: this.lpTex }, uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
       uSkyScale: { value: 1 }, uExposure: { value: 1 }, uNightSky: { value: new THREE.Vector3() }, uLightsOn: { value: 1 },
     };
     const dome = new THREE.SphereGeometry(1, 48, 32);
     this.domeMat = new THREE.ShaderMaterial({
-      uniforms: { ...this.uniforms, uSunDisc: { value: new THREE.Vector3() }, uSunCos: { value: Math.cos(0.267 * Math.PI / 180) } },
+      uniforms: { ...this.uniforms, uSkyExposure: this.skyExp, uSunDisc: { value: new THREE.Vector3() }, uSunCos: { value: Math.cos(0.267 * Math.PI / 180) } },
       vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false, depthTest: false,
     });
     this.dome = new THREE.Mesh(dome, this.domeMat);
@@ -143,7 +144,7 @@ export class Sky {
     g.setAttribute('eq', new THREE.Float32BufferAttribute(eq, 3));
     g.setAttribute('magk', new THREE.Float32BufferAttribute(mk, 2));
     g.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(eq.length), 3));
-    this.starU = { uEqToWorld: { value: new THREE.Matrix3() }, uExposure: this.uniforms.uExposure, uPixelScale: { value: 1 }, uTime: { value: 0 } };
+    this.starU = { uEqToWorld: { value: new THREE.Matrix3() }, uExposure: this.uniforms.uExposure, uSkyExposure: this.skyExp, uPixelScale: { value: 1 }, uTime: { value: 0 } };
     const m = new THREE.ShaderMaterial({ uniforms: this.starU, vertexShader: STAR_VS, fragmentShader: STAR_FS, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending, transparent: true });
     const p = new THREE.Points(g, m); p.frustumCulled = false; p.renderOrder = -999;
     this.starCount = eq.length / 3;

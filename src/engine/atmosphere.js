@@ -6,9 +6,9 @@
 
 export const RE = 6360e3, RA = 6460e3;
 export const E_SUN = 128000;
-const BR = [5.802e-6, 13.558e-6, 33.1e-6], HR = 8000;
+const BR = [7.0e-6, 13.558e-6, 33.1e-6], HR = 8000; // red channel evaluated at ~640 nm (sRGB red primary)
 const BM_S = 3.996e-6, BM_E = 4.40e-6, HM = 1200, G = 0.78;
-const BO = [0.650e-6 * 1.5, 1.881e-6 * 1.5, 0.085e-6 * 1.5]; // ozone (x1.5 for the late-March column over N. California)
+const BO = [1.5e-6 * 1.5, 1.881e-6 * 1.5, 0.085e-6 * 1.5]; // ozone (x1.5 for the late-March column over N. California)
 export const MSP = { factor: 0.35, shift: 0.035 }; // multiple-scattering strength and its spread past the terminator (rad)
 export const LUT_W = 64, LUT_H = 48;
 

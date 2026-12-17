@@ -1,12 +1,12 @@
 // Verification screenshots: serves dist/, drives window.BA in headless Chromium.
 // usage: node tools/shots.mjs [--quick] [--only name,name] [--w 1280 --h 720]
-import { chromium } from 'playwright';
+import { chromium } from './pw.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { serve } from './serve.mjs';
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const args = process.argv.slice(2);
-const opt = (k, d) => { const i = args.indexOf('--' + k); return i >= 0 ? args[i + 1] : d; };
+const opt = (k, d) => { const i = args.indexOf('--' + k); if (i < 0) return d; const v = args[i + 1]; return v === undefined || v.startsWith('--') ? true : v; };
 const W = +opt('w', 1280), H = +opt('h', 720);
 const outDir = path.join(root, opt('out', 'verification/shots'));
 fs.mkdirSync(outDir, { recursive: true });
@@ -27,6 +27,7 @@ shots.push({ name: 'look_t1500_chase_back', t: 1500, cam: 'chase', yaw: 180, pit
 shots.push({ name: 'look_t0540_day_back', t: 540, cam: 'first', yaw: 180, pitch: 4, light: 'day' });
 shots.push({ name: 'look_t0120_up_bridge', t: 120, cam: 'first', yaw: 200, pitch: 35 });
 if (opt('quick')) shots = shots.filter(s => ['t0000_chase', 't0420_first', 'look_t0540_first_back', 't0900_day_chase'].includes(s.name));
+if (opt('views')) shots = String(opt('views')).split(';').map(v => { const [name, t, cam, yaw, pitch, light] = v.split(':'); return { name, t: +t, cam: cam || 'first', yaw: +(yaw || 0), pitch: +(pitch || 0), light: light || 'race' }; });
 if (only) shots = shots.filter(s => only.some(o => s.name.includes(o)));
 
 const srv = await serve(8650);
@@ -51,7 +52,7 @@ for (const s of shots) {
     return BA.getState();
   }, s);
   await page.screenshot({ path: path.join(outDir, `${s.name}.png`) });
-  results.push({ name: s.name, ms: Date.now() - t0, t: st.t, km: +(st.distance / 1000).toFixed(3), sunAlt: +st.sunAlt.toFixed(2), cam: st.cameraPos.map(v => +v.toFixed(1)), camAboveGround: +(st.cameraPos[1] - st.terrainUnderCamera).toFixed(2), runnerY: +st.world.y.toFixed(2), trackY: +st.trackY.toFixed(2), calls: st.drawCalls, tris: st.triangles, near: st.tiles.near.length, exposure: st.exposure });
+  results.push({ name: s.name, ms: Date.now() - t0, t: st.t, km: +(st.distance / 1000).toFixed(3), sunAlt: +st.sunAlt.toFixed(2), cam: st.cameraPos.map(v => +v.toFixed(1)), dir: st.cameraDir.map(v => +v.toFixed(2)), sun: st.sunDir.map(v => +v.toFixed(2)), camAboveGround: +(st.cameraPos[1] - st.terrainUnderCamera).toFixed(2), runnerY: +st.world.y.toFixed(2), trackY: +st.trackY.toFixed(2), calls: st.drawCalls, tris: st.triangles, near: st.tiles.near.length, exposure: st.exposure });
   console.log(JSON.stringify(results[results.length - 1]));
 }
 fs.writeFileSync(path.join(outDir, 'shots.json'), JSON.stringify({ results, logs, external }, null, 1));

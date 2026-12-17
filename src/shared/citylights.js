@@ -32,6 +32,7 @@ void main(){
   float b = max(vC.r, max(vC.g, vC.b));
   float sz = clamp(1.5 + log2(1.0 + b) * 0.65, 1.5, 7.0) * la.w;
   vC /= max(1.0, sz * sz / 2.25);
+  vC *= min(1.0, 12.0 / max(1e-6, max(vC.r, max(vC.g, vC.b)))); // limit bloom halo size
   vR = refl;
   gl_PointSize = sz * (refl > 0.5 ? 1.6 : 1.0);
   if (I <= 0.0) gl_PointSize = 0.0;

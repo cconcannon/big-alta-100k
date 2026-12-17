@@ -241,6 +241,7 @@ function buildTraffic(ctx, F) {
         float b = max(vC.r, max(vC.g, vC.b));
         float sz = clamp(1.4 + log2(1.0 + b) * 0.6, 1.4, 6.0);
         vC /= max(1.0, sz*sz/2.0);
+        vC *= min(1.0, 12.0 / max(1e-6, max(vC.r, max(vC.g, vC.b))));
         gl_PointSize = vis > 0.01 ? sz : 0.0;
         if (s > 1990.0 || s < -690.0) gl_PointSize = 0.0;
         gl_Position = projectionMatrix * viewMatrix * vec4(P, 1.0);
@@ -265,11 +266,11 @@ export function updateBridge(obj, st) {
   const fl = 22 * E * L.lightsOn;
   m.orange.uniforms.uFlood.value.set(1.0 * fl, 0.85 * fl, 0.62 * fl, 1);
   m.orange.uniforms.uFloodGeo.value.set(0, 232, 140, 0);
-  m.orangeFlat.uniforms.uFlood.value.set(0.9 * fl * 0.35, 0.75 * fl * 0.35, 0.55 * fl * 0.35, 1);
+  m.orangeFlat.uniforms.uFlood.value.set(0.9 * fl * 0.02, 0.75 * fl * 0.02, 0.55 * fl * 0.02, 1);
   m.orangeFlat.uniforms.uFloodGeo.value.set(40, 120, 60, 0);
-  m.trussMat.uniforms.uFlood.value.set(fl * 0.25, fl * 0.2, fl * 0.14, 1);
+  m.trussMat.uniforms.uFlood.value.set(fl * 0.05, fl * 0.04, fl * 0.03, 1);
   m.trussMat.uniforms.uFloodGeo.value.set(50, 90, 40, 0);
-  m.deckMat.uniforms.uFlood.value.set(fl * 0.6, fl * 0.5, fl * 0.32, 1);
+  m.deckMat.uniforms.uFlood.value.set(fl * 0.15, fl * 0.12, fl * 0.08, 1);
   m.deckMat.uniforms.uFloodGeo.value.set(60, 90, 50, 0);
   for (const c of obj.children) if (c.isPoints && c.material.uniforms.uOn && c.material.uniforms.uOn !== st.app.city.uniforms.uOn && c.material.uniforms.uOn.value !== undefined && c.material.uniforms.uS) c.material.uniforms.uOn.value = Math.max(0.15, L.lightsOn);
 }

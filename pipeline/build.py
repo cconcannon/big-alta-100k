@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 from common import *
 import track as trk
-import terrain, features, lights, stars
+import terrain, features, lights, stars, landmarks
 
 NEAR_RADIUS = 520.0     # near blocks: any block within this distance of the km range
 MID_RADIUS = 12000.0    # mid blocks: within this distance
@@ -71,7 +71,8 @@ def write_manifest():
     man = dict(version=1, near=dict(size=NEAR_BLOCK, hres=NEAR_HRES, cres=NEAR_CRES, blocks=near),
                mid=dict(size=MID_BLOCK, hres=MID_HRES, cres=MID_CRES, blocks=mid),
                far=dict(x0=FAR_X0, z0=FAR_Z0, size=FAR_SIZE, hres=FAR_HRES, cres=FAR_CRES, present=(td / "far.h.png").exists()),
-               height_enc=dict(scale=H_SCALE, offset=H_OFFSET), built_km=merged)
+               height_enc=dict(scale=H_SCALE, offset=H_OFFSET), built_km=merged,
+               landmarks=sorted(p.name for p in (OUT / "landmarks").glob("*.json")) if (OUT / "landmarks").exists() else [])
     write_json(OUT / "manifest.json", man, compact=False)
     return man
 
@@ -109,6 +110,7 @@ def main():
     for ix, iz in nb:
         terrain.build_near(ix, iz, course, a.force)
         features.build_features(ix, iz, course, a.force)
+    landmarks.build_for_range(a.km[0], a.km[1], a.force)
     (OUT / "ranges").mkdir(exist_ok=True)
     write_json(OUT / "ranges" / f"km_{a.km[0]:06.2f}_{a.km[1]:06.2f}.json", dict(km=[a.km[0], a.km[1]], near=[block_name("near", *b) for b in nb]))
     man = write_manifest()

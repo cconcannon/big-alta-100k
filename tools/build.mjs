@@ -22,6 +22,7 @@ const T = (f) => copy(path.join(out, 'terrain', f), path.join(dist, 'data/terrai
 T('far.h.png'); T('far.c.jpg');
 for (const b of man.mid.blocks) { T(`${b.name}.h.png`); T(`${b.name}.c.jpg`); if (b.lights) T(`${b.name}.lights.bin`); }
 for (const b of man.near.blocks) { T(`${b.name}.h.png`); T(`${b.name}.c.jpg`); T(`${b.name}.m.png`); if (b.f) T(`${b.name}.f.json`); }
+for (const f of man.landmarks || []) copy(path.join(out, 'landmarks', f), path.join(dist, 'data/landmarks', f));
 // report
 let files = 0, bytes = 0;
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else { files++; bytes += fs.statSync(p).size; } } };

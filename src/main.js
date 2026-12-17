@@ -166,6 +166,7 @@ class App {
     const E = L.exposure;
     const U = this.terrain.uniforms;
     U.uExposure.value = E;
+    this.sky.skyExp.value = L.skyExposure;
     U.uLightsOn.value = L.lightsOn;
     U.uSunE.value.set(L.sunE[0] * E, L.sunE[1] * E, L.sunE[2] * E);
     U.uSkyE.value.set(L.ambient[0] * E, L.ambient[1] * E, L.ambient[2] * E);
@@ -179,7 +180,9 @@ class App {
     this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB(0.25 * L.ambient[0] / ae, 0.27 * L.ambient[1] / ae, 0.22 * L.ambient[2] / ae);
     this.hemi.intensity = ae * E;
     // runner
-    const vel = c.stream('vel', t), grade = c.stream('grade', t);
+    const vel = c.stream('vel', t);
+    // grade from the DEM-derived track profile (20 m baseline), not the GPS stream
+    const grade = 100 * (c.at(Math.min(c.total, d + 10)).y - c.at(Math.max(0, d - 10)).y) / 20;
     const R = this.runner;
     R.root.position.set(p.x, ry, p.z);
     const fr = this.rig.frame(t, 1);
@@ -192,7 +195,7 @@ class App {
     // headlamp (both modes): world-space spot for meshes + terrain/water uniforms
     const head = L.headOn ? HEADLAMP_CD : 0;
     R.spot.intensity = head * E; R.lampMat.emissiveIntensity = head ? 2000 * E : 0;
-    R.beamMat.uniforms.uI.value = head ? Math.min(0.6, 0.05 * Math.sqrt(E)) : 0;
+    R.beamMat.uniforms.uI.value = head && st.mode === 'chase' ? Math.min(0.35, 0.12 * Math.sqrt(E)) : 0;
     const hp = new THREE.Vector3(), hd = new THREE.Vector3();
     if (st.mode === 'first') {
       hp.copy(this.camera.position).add(new THREE.Vector3(0, -0.05, 0));
@@ -211,7 +214,7 @@ class App {
     this.features.update(t, L, p);
     this.landmarks.update(t, L, p, d);
     this.terrain.update(this.camera);
-    this.post.bloomStrength = 0.06 + 0.22 * L.night;
+    this.post.bloomStrength = 0.05 + 0.1 * L.night;
     // info for HUD / API
     this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
   }
@@ -252,9 +255,9 @@ class App {
       t: this.state.t, playing: this.state.playing, speed: this.state.speed, camera: this.state.mode, light: this.state.light,
       distance: i.d, lat: i.lat, lon: i.lon, world: i.p ? { x: i.p.x, y: i.ry, z: i.p.z } : null, trackY: i.p?.y,
       sunAlt: i.sky?.sunAlt, sunAz: i.sky?.sunAz, phase: i.sky ? twilightPhase(i.sky.sunAlt) : null, exposure: i.L?.exposure,
-      cameraPos: this.camera.position.toArray(), terrainUnderCamera: this.terrain.heightAt(this.camera.position.x, this.camera.position.z),
+      cameraPos: this.camera.position.toArray(), cameraDir: this.camera.getWorldDirection(new THREE.Vector3()).toArray(), sunDir: i.sky?.sunDir, terrainUnderCamera: this.terrain.heightAt(this.camera.position.x, this.camera.position.z),
       tiles: { near: this.terrain.near.slots.filter(s => s.state === 'ready').map(s => s.name), mid: this.terrain.mid.slots.filter(s => s.state === 'ready').map(s => s.name), loads: this.terrain.stats.loads, unloads: this.terrain.stats.unloads },
-      drawCalls: r.render.calls, triangles: r.render.triangles, terrainPatches: this.terrain.stats.instances,
+      drawCalls: this.post.sceneStats?.calls, triangles: this.post.sceneStats?.triangles, textureCount: r.memory.textures, geometries: r.memory.geometries, terrainPatches: this.terrain.stats.instances,
       landmarks: this.landmarks.active(), features: this.features.stats(), gait: i.gait, fps: this.fpsAcc?.fps,
       builtKm: this.builtKm, tRange: [this.tMin, this.tMax],
     };

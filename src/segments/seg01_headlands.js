@@ -1,5 +1,6 @@
 // Segment 1: Fort Baker -> Golden Gate Bridge -> SCA Trail -> Rodeo Valley -> Rodeo Beach (km 0 - 10.4).
 import { buildBridge, updateBridge, GGB } from './seg01_bridge.js';
+import { buildSkyline, updateSkyline } from '../shared/skyline.js';
 
 export const segment = {
   id: 'seg01', name: 'Fort Baker to Rodeo Beach', km: [0, 10.4],
@@ -17,6 +18,7 @@ export const segment = {
   ],
   landmarks(ctx) {
     return [
+      { id: 'sf-skyline', lat: 37.80, lon: -122.43, viewRange: 40000, create: buildSkyline, update: updateSkyline },
       { id: 'golden-gate-bridge', lat: (GGB.north[0] + GGB.south[0]) / 2, lon: (GGB.north[1] + GGB.south[1]) / 2, viewRange: 60000, create: buildBridge, update: updateBridge },
     ];
   },
