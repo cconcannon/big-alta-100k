@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { SKY_GLSL } from './sky.js';
 import { loadBlock } from './decode.js';
+import { SunShadow, SUNSHADOW_GLSL } from './sunshadow.js';
 
 const PATCH = 32;              // quads per patch side
 const ROOT = 262144;           // root node size (m), centred on the world origin
@@ -131,8 +132,13 @@ uniform vec4 uLocalP[16]; uniform vec4 uLocalC[16]; // world pos + range; rgb*I 
 uniform float uHaze;      // extinction (1/m) at sea level
 uniform float uTime;
 uniform float uDetail;
+uniform vec3 uGroundE;    // pre-exposed ground-reflected irradiance (rho * E_horizontal), 0 at night
+uniform float uCanopyNear; // canopy cover around the runner (contract 2), 0..1
+uniform float uDayF;      // 0 night .. 1 day
+uniform highp sampler2D tTrail; uniform vec4 uTrail; // course surface map: x0, z0, size (1 m texels), valid
 ${'${TERRAIN}'}
 ${SKY_GLSL}
+${SUNSHADOW_GLSL}
 #include <logdepthbuf_pars_fragment>
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -140,13 +146,14 @@ float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 
 float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
 vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
-void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path) {
+void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path, out vec3 albM) {
   vec2 fuv = (p - uFar.xy) / uFar.z;
   albedo = texture(tFarC, fuv).rgb;
   vec3 n4 = texture(tFarN, fuv * (uFarRes.x - 1.0) / uFarRes.x + 0.5 / uFarRes.x).rgb;
   nrm = vec3(n4.r * 2.0 - 1.0, n4.b, n4.g * 2.0 - 1.0);
   path = 0.0;
   int l; float w; vec2 q;
+  albM = vec3(-1.0);
   findMid(p, l, w, q);
   if (l >= 0 && w > 0.0) {
     vec2 uv = q / uGrid.z;
@@ -158,6 +165,8 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path) {
   if (l >= 0 && w > 0.0) {
     vec2 uv = q / uGrid.x;
     vec4 c = texture(tNearC, vec3(uv, float(l)));
+    vec3 cm = textureLod(tNearC, vec3(uv, float(l)), 4.0).rgb; // ~16 m local mean
+    albM = mix(albedo, cm, w);
     albedo = mix(albedo, c.rgb, w);
     path = c.a * w;
     vec3 m4 = texture(tNearN, vec3(uv * (uGrid.y - 1.0) / uGrid.y + 0.5 / uGrid.y, float(l))).rgb;
@@ -165,56 +174,183 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path) {
   }
   nrm = normalize(nrm);
   albedo = srgbToLinear(albedo) * 0.8; // NAIP is brighter than true surface albedo
+  albM = albM.r < 0.0 ? albedo : srgbToLinear(albM) * 0.8;
+}
+
+// ---- procedural near-field ground (all noise is anti-aliased by its screen footprint: no shimmer in motion)
+float aaf(float f, float fw) { return 1.0 - smoothstep(0.18, 0.45, f * fw); }
+float vnA(vec2 p, float f, float fw) { return mix(0.5, vnoise(p * f), aaf(f, fw)); }
+// cell pebbles: coverage of a pebble at this point (radius r in cell units), with its random value
+float pebbles(vec2 p, float f, float dens, float r, float fw, out float val) {
+  vec2 q = p * f; vec2 c = floor(q); float h = hash12(c);
+  vec2 o = vec2(hash12(c + 7.3), hash12(c + 3.1)) * (1.0 - 2.0 * r) + r;
+  vec2 dq = fract(q) - o;
+  float d = length(dq) / r * (0.75 + 0.5 * vnoise(q * 3.0 + h * 17.0)); // irregular outline
+  val = hash12(c + 11.7);
+  float aa = max(fw * f / r, 0.02);
+  return step(h, dens) * (1.0 - smoothstep(1.0 - aa, 1.0 + aa, d)) * aaf(f, fw * 0.7);
+}
+// course trail surfaces: 1 p paved, 2 f fire road, 3 s single-track, 4 t steps, 5 b boardwalk
+vec3 trailSurface(float code, float lat, float al, vec2 p, vec3 alb, float fw, inout vec3 nrm) {
+  float n1 = vnA(p, 0.7, fw), n2 = vnA(p, 3.1, fw), n3 = vnA(p, 13.0, fw), n4 = vnA(p, 41.0, fw);
+  float pv; float peb = pebbles(p, 14.0, 0.35, 0.22, fw, pv);
+  float pv2; float pebS = pebbles(p, 37.0, 0.45, 0.25, fw, pv2);
+  vec3 c;
+  if (code < 1.5) { // asphalt: aggregate speckle, darker wheel tracks, lighter worn edges
+    c = vec3(0.12, 0.12, 0.125) * (0.85 + 0.3 * n2) * (0.9 + 0.2 * n4); // aged asphalt
+    c = mix(c, vec3(0.16, 0.155, 0.15), pebS * 0.35);
+    c *= 1.0 - 0.18 * exp(-pow((abs(lat) - 1.3) / 0.45, 2.0));
+    c = mix(c, vec3(0.12, 0.11, 0.10), smoothstep(1.9, 2.45, abs(lat)) * 0.6);
+  } else if (code < 2.5) { // fire road: compacted tan soil, two smoother wheel ruts, loose gravel on crown and edges
+    vec3 soil = vec3(0.24, 0.19, 0.135) * (0.8 + 0.35 * n1) * (0.88 + 0.24 * n3);
+    float rut = exp(-pow((abs(lat) - 0.85) / 0.32, 2.0));
+    soil *= 1.0 - 0.1 * rut;
+    vec3 grav = soil * mix(1.3, 0.62, pv);
+    c = mix(soil, grav, peb * (0.8 - 0.6 * rut));
+    c = mix(c, soil * mix(1.2, 0.75, pv2), pebS * 0.6);
+    float crown = (1.0 - smoothstep(0.12, 0.3, abs(lat))) * smoothstep(0.6, 0.75, vnA(p, 7.0, fw));
+    c = mix(c, vec3(0.06, 0.075, 0.03) * (0.8 + 0.4 * n4), crown * 0.6);
+    nrm.xz += (vec2(n3, n4) - 0.5) * 0.25 * (1.0 - rut);
+  } else if (code < 3.5) { // single-track: darker worn tread, embedded stones, grass creeping in at the edges
+    vec3 soil = vec3(0.19, 0.145, 0.10) * (0.8 + 0.4 * n1) * (0.85 + 0.3 * n3);
+    soil *= 0.85 + 0.15 * smoothstep(0.0, 0.5, abs(lat));
+    float sv; float stone = pebbles(p, 4.0, 0.25, 0.35, fw, sv);
+    c = mix(soil, soil * mix(1.4, 0.8, sv), stone * 0.7);
+    c = mix(c, c * mix(1.25, 0.8, pv2), pebS * 0.5);
+    nrm.xz += (vec2(n3, n4) - 0.5) * 0.35 * aaf(13.0, fw);
+  } else if (code < 4.5) { // steps: timber risers every 0.42 m with soil treads
+    float s = fract(al / 0.42);
+    float riser = (smoothstep(0.80, 0.84, s) * (1.0 - smoothstep(0.96, 0.99, s))) * aaf(2.4, fw);
+    vec3 soil = vec3(0.20, 0.155, 0.11) * (0.8 + 0.4 * n3);
+    vec3 wood = vec3(0.17, 0.12, 0.08) * (0.8 + 0.4 * n2);
+    c = mix(soil, wood, riser);
+  } else { // boardwalk: weathered planks across the walk
+    float s = fract(al / 0.16);
+    float gap = 1.0 - smoothstep(0.0, 0.08, s) * (1.0 - smoothstep(0.92, 1.0, s));
+    float plank = hash12(vec2(floor(al / 0.16), 3.0));
+    vec3 wood = mix(vec3(0.20, 0.17, 0.13), vec3(0.15, 0.115, 0.08), plank) * (0.85 + 0.3 * n3);
+    c = mix(wood, vec3(0.03, 0.025, 0.02), gap * aaf(6.0, fw));
+  }
+  return c;
 }
 
 void main() {
   #include <logdepthbuf_fragment>
   vec2 p = vWorld.xz;
-  vec3 alb, n; float path;
-  sampleSurface(p, alb, n, path);
+  vec3 alb, n; float path; vec3 albM;
+  sampleSurface(p, alb, n, path, albM);
   vec3 V = uCam - vWorld; float dist = length(V); V /= dist;
+  float fw = max(length(fwidth(p)), 1e-4); // metres per pixel
+  // NAIP carries the shading of its own (summer, ~70 deg) sun and dark smears of tree shadows: by day remove
+  // half the baked relief shading, and lift baked dark patches toward the local (~8 m) mean, keeping their hue
+  float baked = clamp(max(dot(n, vec3(0.0, 0.94, 0.34)), 0.0) / 0.94, 0.6, 1.3);
+  alb /= mix(1.0, baked, 0.5 * uDayF);
+  {
+    float la = dot(alb, vec3(0.2126, 0.7152, 0.0722)), lm = dot(albM, vec3(0.2126, 0.7152, 0.0722));
+    float lift = clamp(lm / max(la, 1e-4), 1.0, 2.2);
+    alb *= mix(1.0, lift, 0.55 * uDayF * (1.0 - path));
+    // March greens: the colour-matched imagery is over-saturated on lush grass; pull it toward an olive green
+    float l2 = dot(alb, vec3(0.2126, 0.7152, 0.0722));
+    float grn = clamp((alb.g - max(alb.r, alb.b)) / max(l2, 1e-4) * 2.0, 0.0, 1.0);
+    alb = mix(alb, mix(vec3(l2), alb, 0.82) * vec3(1.03, 0.99, 0.97), grn * uDayF);
+  }
+  // ---- course surface (from the trail map: code, lateral offset, along-track distance)
+  float tCode = 0.0, tLat = 99.0, tAl = 0.0;
+  if (uTrail.w > 0.5) {
+    vec2 tq = (p - uTrail.xy);
+    ivec2 ti = ivec2(floor(tq));
+    if (ti.x >= 0 && ti.y >= 0 && ti.x < int(uTrail.z) && ti.y < int(uTrail.z)) {
+      vec4 tr = texelFetch(tTrail, ti, 0);
+      if (tr.r > 0.5) {
+        vec2 tg = vec2(sin(tr.a), cos(tr.a));
+        vec2 dc = tq - (vec2(ti) + 0.5);
+        tCode = tr.r; tLat = tr.g + dot(dc, vec2(tg.y, -tg.x)); tAl = tr.b + dot(dc, tg);
+      }
+    }
+  }
   // ---- procedural near-field detail
-  float dfade = clamp(1.0 - dist / 90.0, 0.0, 1.0) * uDetail;
+  float dfade = clamp(1.0 - dist / 140.0, 0.0, 1.0); dfade *= dfade * (3.0 - 2.0 * dfade); dfade *= uDetail;
   if (dfade > 0.0) {
     float lum = dot(alb, vec3(0.2126, 0.7152, 0.0722));
-    float sat = (max(alb.r, max(alb.g, alb.b)) - min(alb.r, min(alb.g, alb.b))) / max(1e-4, max(alb.r, max(alb.g, alb.b)));
-    float n1 = fbm(p * 2.3), n2 = vnoise(p * 9.0), n3 = vnoise(p * 31.0);
-    // grass / scrub: brightness + hue jitter, blade-scale speckle
+    float mx = max(alb.r, max(alb.g, alb.b));
+    float sat = (mx - min(alb.r, min(alb.g, alb.b))) / max(1e-4, mx);
+    float n0 = vnA(p, 0.35, fw), n1 = vnA(p, 1.3, fw), n2 = vnA(p, 5.0, fw), n3 = vnA(p, 17.0, fw), n4 = vnA(p, 53.0, fw);
+    // grass / scrub: clumps, tufts and blades; hue drifts between green, yellow-green and dry straw
     float green = clamp((alb.g - alb.r) * 12.0 + 0.3, 0.0, 1.0);
-    vec3 grass = alb * (0.72 + 0.5 * n1) * (0.85 + 0.3 * n3);
-    grass = mix(grass, grass * vec3(0.8, 1.08, 0.75), green * n2 * 0.6);
-    // wildflowers (March): sparse yellow/white dots on green slopes
-    // tiny 3-5 cm blooms (California poppy orange / goldfields yellow / white), in drifts, only close up
+    vec3 grass = alb * (0.84 + 0.32 * n1) * (0.82 + 0.36 * n3);
+    // blades: per-clump direction, streaks stretched 1:7, dark gaps between them (only where resolvable)
+    float ba = hash12(floor(p * 2.0)) * 3.1416;
+    vec2 bd = vec2(cos(ba), sin(ba)); vec2 bp = vec2(dot(p, bd), dot(p, vec2(-bd.y, bd.x)));
+    float bl = vnoise(vec2(bp.x * 90.0, bp.y * 13.0)) * 0.6 + vnoise(vec2(bp.x * 160.0, bp.y * 24.0) + 5.0) * 0.4;
+    grass *= mix(1.0, 0.55 + 0.9 * bl * bl, aaf(90.0, fw)) * mix(1.0, 0.86 + 0.28 * n4, aaf(53.0, fw));
+    float dry = smoothstep(0.55, 0.8, n0 * 0.6 + n2 * 0.4);
+    grass = mix(grass, grass * vec3(1.25, 1.02, 0.6), dry * 0.45 * green);
+    grass = mix(grass, grass * vec3(0.88, 1.05, 0.85), (1.0 - dry) * n2 * 0.4 * green);
+    // wildflowers (March): sparse 3-5 cm blooms in drifts, only close up
     vec2 fq = p * 18.0; vec2 fc = floor(fq);
     float fh = hash12(fc);
     float fdot = smoothstep(0.32, 0.12, length(fract(fq) - 0.5 + (vec2(hash12(fc + 7.1), hash12(fc + 3.3)) - 0.5) * 0.3));
     float drift = smoothstep(0.62, 0.78, fbm(p * 0.35 + 11.0));
-    float fl = step(0.9, fh) * fdot * drift * green * smoothstep(22.0, 6.0, dist);
+    float fl = step(0.9, fh) * fdot * drift * green * smoothstep(22.0, 6.0, dist) * aaf(18.0, fw);
     vec3 fcol = fh > 0.97 ? vec3(0.62, 0.22, 0.03) : (fh > 0.94 ? vec3(0.60, 0.52, 0.08) : vec3(0.6, 0.6, 0.55));
     grass = mix(grass, fcol, fl);
-    // trail / road surface
+    // forest floor: under dark crown colour the ground is duff (needles, bay/oak litter) with sorrel / fern patches
+    float duff = smoothstep(0.05, 0.028, lum) * uDayF;
+    vec3 litter = mix(vec3(0.085, 0.06, 0.04), vec3(0.17, 0.12, 0.07), n3) * (0.8 + 0.4 * n4);
+    litter = mix(litter, vec3(0.05, 0.085, 0.03), smoothstep(0.6, 0.75, n1) * 0.8);
+    grass = mix(grass, litter, duff * 0.85);
+    // generic paths from the mask (other trails / roads): soil or asphalt by the imagery tone
     float pave = smoothstep(0.16, 0.06, sat) * smoothstep(0.05, 0.12, lum);
-    vec3 dirt = vec3(0.30, 0.24, 0.17) * (0.75 + 0.45 * n1) * (0.8 + 0.4 * n3);
-    vec3 gravel = dirt * (0.7 + 0.6 * step(0.7, hash12(floor(p * 18.0))));
-    vec3 asphalt = vec3(0.075) * (0.85 + 0.3 * n3) * (0.9 + 0.2 * n1);
-    vec3 surf = mix(mix(dirt, gravel, 0.5), asphalt, pave);
-    // rock on steep ground
-    float rock = smoothstep(0.78, 0.6, n.y);
-    vec3 rocky = vec3(0.28, 0.26, 0.24) * (0.6 + 0.8 * fbm(p * 1.3 + 4.0));
-    vec3 d = mix(grass, rocky, rock * 0.7);
-    d = mix(d, surf, smoothstep(0.25, 0.75, path));
+    vec3 dirt = mix(vec3(0.24, 0.19, 0.135), alb, 0.5) * (0.75 + 0.45 * n1) * (0.85 + 0.3 * n3);
+    float pv; float peb = pebbles(p, 14.0, 0.35, 0.22, fw, pv);
+    dirt = mix(dirt, dirt * mix(1.3, 0.62, pv), peb * 0.6);
+    vec3 asphalt = vec3(0.12, 0.12, 0.125) * (0.85 + 0.3 * n3) * (0.9 + 0.2 * n1);
+    vec3 surf = mix(dirt, asphalt, pave);
+    // rock on steep ground (greywacke / chert), lichen-spotted
+    float rock = smoothstep(0.80, 0.62, n.y + (n1 - 0.5) * 0.12);
+    vec3 rocky = mix(vec3(0.21, 0.19, 0.17), vec3(0.24, 0.15, 0.11), smoothstep(0.5, 0.8, n0)) * (0.65 + 0.7 * n2) * (0.85 + 0.3 * n4);
+    float lv; float lich = pebbles(p, 7.0, 0.3, 0.4, fw, lv);
+    rocky = mix(rocky, vec3(0.42, 0.40, 0.30), lich * 0.5);
+    // beach sand: bright, unsaturated, near sea level; wet and darker below the swash line
+    float sandRaw = smoothstep(0.10, 0.17, lum) * smoothstep(0.35, 0.2, sat) * smoothstep(9.0, 4.0, vWorld.y);
+    float sand = sandRaw * (1.0 - path);
+    vec3 sandC = min(alb, vec3(0.34, 0.31, 0.26)) * (0.92 + 0.16 * n3) * (1.0 + 0.04 * sin(dot(p, vec2(0.9, 2.3)) * 3.0 + n1 * 4.0) * aaf(1.2, fw));
+    float wetSand = sand * smoothstep(1.9, 1.2, vWorld.y);
+    sandC = mix(sandC, sandC * vec3(0.5, 0.52, 0.55), wetSand);
+    vec3 d = mix(grass, rocky, rock * 0.75);
+    d = mix(d, sandC, sand);
+    d = mix(d, surf, smoothstep(0.25, 0.75, path) * (tCode > 0.5 ? smoothstep(1.0, 3.0, abs(tLat)) : 1.0));
+    // the course itself: surface by code, worn edge with a little noise
+    if (tCode > 0.5) {
+      float W = tCode < 1.5 ? 2.5 : (tCode < 2.5 ? 1.8 : (tCode < 3.5 ? 0.65 : (tCode < 4.5 ? 0.75 : 0.9)));
+      float edge = W + (n2 - 0.5) * (tCode < 1.5 || tCode > 4.5 ? 0.04 : 0.35);
+      // limited to the path mask (the course is burned into it): GPS wander at aid stations stays off the grass
+      float inside = (1.0 - smoothstep(edge - 0.08 - fw, edge + 0.08 + fw, abs(tLat))) * smoothstep(0.1, 0.45, path);
+      vec3 nt = n;
+      vec3 tc = trailSurface(tCode, tLat, tAl, p, alb, fw, nt);
+      // unpaved: where the imagery already shows bare ground, keep its tone (sand, pale serpentine, dark loam)
+      if (tCode > 1.5) { tc = mix(tc, alb * (0.8 + 0.4 * n3) * (0.9 + 0.2 * n4), 0.6 * (1.0 - green)); tc = mix(tc, sandC * 0.92, sandRaw); }
+      d = mix(d, tc, inside);
+      n = normalize(mix(n, nt, inside));
+      // trampled verge: shorter, browner grass just outside the tread
+      d = mix(d, d * vec3(1.05, 0.95, 0.8), (1.0 - inside) * (1.0 - smoothstep(edge, edge + 0.6, abs(tLat))) * 0.5);
+    }
     alb = mix(alb, d, dfade);
-    // micro normal perturbation
-    vec2 g = vec2(vnoise(p * 6.0 + 3.1) - 0.5, vnoise(p * 6.0 - 7.7) - 0.5) * 0.35 * dfade * (1.0 - path * 0.5);
-    n = normalize(n + vec3(g.x, 0.0, g.y));
+    // micro normal perturbation (grass tufts, ruts, stones)
+    vec2 g = vec2(vnA(p, 6.0, fw) - 0.5, vnA(p + 9.7, 6.0, fw) - 0.5) * 0.35 + vec2(n4 - 0.5, n3 - 0.5) * 0.25;
+    n = normalize(n + vec3(g.x, 0.0, g.y) * dfade * (1.0 - path * 0.5));
   } else {
     // far: keep trails a little visible
     alb = mix(alb, vec3(0.30, 0.25, 0.19), path * 0.5);
   }
   alb = clamp(alb, 0.0, 0.9);
   // ---- lighting (pre-exposed illuminance, lux)
-  vec3 E = uSunE * max(dot(n, uSunDirW), 0.0);
-  E += uSkyE * (0.55 + 0.45 * n.y);
+  float sunVis = baTerrainSun(vWorld, 0.0) * baCastShadow(vWorld, n);
+  vec3 E = uSunE * max(dot(n, uSunDirW), 0.0) * sunVis;
+  // sky light (sky visibility of the terrain horizon; under the canopy near the runner), plus light reflected
+  // from the surrounding ground onto slopes ((1 - n.y) / 2 of the lower hemisphere; zero at night)
+  float canopyAO = 1.0 - 0.7 * uCanopyNear * (1.0 - smoothstep(25.0, 90.0, dist));
+  E += (uSkyE * (0.55 + 0.45 * n.y) * baSkyVis(p) + uGroundE * (0.5 - 0.5 * n.y)) * canopyAO;
   // headlamp
   vec3 hl = uHeadPos - vWorld; float hd = length(hl); hl /= hd;
   float cosA = dot(-hl, uHeadDir);
@@ -236,6 +372,67 @@ void main() {
   col = col * T + ins * (1.0 - T);
   gl_FragColor = vec4(col, 1.0);
 }`;
+
+// Course surface map around the runner: 1 m texels, per texel the course surface code, the signed lateral
+// offset of the texel centre from the centreline, the along-track distance and the heading. Rebuilt (from
+// course nodes within +-300 m of the runner's distance) whenever the runner moves 24 m: pure function of t.
+const TRAIL_N = 192;
+const SURF_CODE = { p: 1, f: 2, s: 3, t: 4, b: 5 };
+class TrailMap {
+  constructor() {
+    this.data = new Float32Array(TRAIL_N * TRAIL_N * 4);
+    this.tex = new THREE.DataTexture(this.data, TRAIL_N, TRAIL_N, THREE.RGBAFormat, THREE.FloatType);
+    this.tex.minFilter = this.tex.magFilter = THREE.NearestFilter; this.tex.needsUpdate = true;
+    this.key = null;
+  }
+  // surface code per node, mode-filtered over +-20 m: GPS wander at aid stations mixes codes node by node
+  _codes(course) {
+    if (this.codes) return this.codes;
+    const n = course.n, raw = new Uint8Array(n), out = new Uint8Array(n), K = 10;
+    for (let i = 0; i < n; i++) raw[i] = SURF_CODE[course.surf[i]] || 3;
+    const cnt = new Int32Array(6);
+    for (let i = 0; i < Math.min(n, K); i++) cnt[raw[i]]++;
+    for (let i = 0; i < n; i++) {
+      if (i + K < n) cnt[raw[i + K]]++;
+      if (i - K - 1 >= 0) cnt[raw[i - K - 1]]--;
+      let b = raw[i]; for (let c = 1; c < 6; c++) if (cnt[c] > cnt[b]) b = c;
+      out[i] = b;
+    }
+    return (this.codes = out);
+  }
+  update(course, d, U) {
+    const c = course.at(d);
+    const x0 = Math.round(c.x / 24) * 24 - TRAIL_N / 2, z0 = Math.round(c.z / 24) * 24 - TRAIL_N / 2;
+    const key = x0 + ',' + z0 + ',' + Math.round(d / 200);
+    U.uTrail.value.set(x0, z0, TRAIL_N, 1);
+    if (key === this.key) return;
+    this.key = key;
+    const D = this.data, best = new Float32Array(TRAIL_N * TRAIL_N).fill(1e9);
+    D.fill(0);
+    const ds = course.ds, i0 = Math.max(0, Math.floor((d - 300) / ds)), i1 = Math.min(course.n - 2, Math.ceil((d + 300) / ds));
+    const R = 4;
+    for (let i = i0; i <= i1; i++) {
+      const ax = course.X[i], az = course.Z[i], bx = course.X[i + 1], bz = course.Z[i + 1];
+      const code = this._codes(course)[i];
+      const sx = bx - ax, sz = bz - az, L = Math.hypot(sx, sz); if (L < 0.2) continue;
+      const tx = sx / L, tz = sz / L;
+      const gx0 = Math.floor(Math.min(ax, bx) - R - x0), gx1 = Math.ceil(Math.max(ax, bx) + R - x0);
+      const gz0 = Math.floor(Math.min(az, bz) - R - z0), gz1 = Math.ceil(Math.max(az, bz) + R - z0);
+      for (let gz = Math.max(0, gz0); gz <= Math.min(TRAIL_N - 1, gz1); gz++) for (let gx = Math.max(0, gx0); gx <= Math.min(TRAIL_N - 1, gx1); gx++) {
+        const px = x0 + gx + 0.5 - ax, pz = z0 + gz + 0.5 - az;
+        const u = Math.min(L, Math.max(0, px * tx + pz * tz));
+        const dd = Math.hypot(px - u * tx, pz - u * tz);
+        const lat = (px * tz - pz * tx < 0 ? -1 : 1) * dd; // signed distance to the segment, normal = (tz, -tx)
+        const k = gz * TRAIL_N + gx;
+        if (dd < R && dd < best[k]) {
+          best[k] = dd;
+          D[k * 4] = code; D[k * 4 + 1] = lat; D[k * 4 + 2] = (i * ds + (px * tx + pz * tz)) % 512; D[k * 4 + 3] = Math.atan2(tx, tz);
+        }
+      }
+    }
+    this.tex.needsUpdate = true;
+  }
+}
 
 function patchGeometry() {
   const n = PATCH + 1, pos = new Float32Array(n * n * 2), idx = [];
@@ -288,6 +485,7 @@ export class Terrain {
     this.midHalf = q !== 'high';
     this.mid = new LayerSet(this.MID_MAX, mm.hres, this.midHalf ? mm.cres / 2 : mm.cres, 'mid');
     this.far = { H: null, N: null, C: null, heights: null, hres: fm.hres };
+    this.trail = new TrailMap();
     this.nearIndex = new Map(nm.blocks.map(b => [b.name, b]));
     this.midIndex = new Map(mm.blocks.map(b => [b.name, b]));
     this.uniforms = {
@@ -304,9 +502,13 @@ export class Terrain {
       uHeadPos: { value: new THREE.Vector3() }, uHeadDir: { value: new THREE.Vector3(0, -1, 0) }, uHead: { value: new THREE.Vector4(0, 0, 0, 0.9) }, uHeadInner: { value: 0.97 },
       uLocalP: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, uLocalC: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) },
       uHaze: { value: 1.3e-4 }, uTime: { value: 0 }, uDetail: { value: 1 },
+      uGroundE: { value: new THREE.Vector3() }, uCanopyNear: { value: 0 }, uDayF: { value: 0 },
+      tTrail: { value: this.trail.tex }, uTrail: { value: new THREE.Vector4(0, 0, TRAIL_N, 0) },
       ...sky.uniforms,
     };
     const defines = { NEAR_MAX: this.NEAR_MAX, MID_MAX: this.MID_MAX };
+    this.sunShadow = new SunShadow(renderer, this.uniforms, defines, q);
+    Object.assign(this.uniforms, this.sunShadow.uniforms);
     const tg = TERRAIN_GLSL;
     this.material = new THREE.ShaderMaterial({
       uniforms: this.uniforms, defines,
@@ -463,6 +665,19 @@ export class Terrain {
     lv(this.mid, this.midSize, this.uniforms.uBand.value.y);
     lv(this.near, this.nearSize, this.uniforms.uBand.value.x);
     return h;
+  }
+  /** linear albedo (rgb) of the near imagery at x,z (null without a near block); same 0.8 scale as the shader */
+  albedoAt(x, z) {
+    const set = this.near;
+    for (let i = 0; i < set.n; i++) {
+      const s = set.slots[i]; if (s.state !== 'ready') continue;
+      const qx = x - s.x0, qz = z - s.z0;
+      if (qx < 0 || qz < 0 || qx >= this.nearSize || qz >= this.nearSize) continue;
+      const n = set.cres, gx = Math.min(n - 1, Math.floor(qx / this.nearSize * n)), gz = Math.min(n - 1, Math.floor(qz / this.nearSize * n));
+      const o = ((i * n + gz) * n + gx) * 4, d = set.C.image.data;
+      return [0, 1, 2].map(c => Math.pow(d[o + c] / 255, 2.2) * 0.8);
+    }
+    return null;
   }
   hasNearAt(x, z) {
     return this.near.slots.some(s => s.state === 'ready' && x >= s.x0 && z >= s.z0 && x < s.x0 + this.nearSize && z < s.z0 + this.nearSize);

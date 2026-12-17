@@ -130,6 +130,7 @@ export class Sky {
     this.stars = this._buildStars(starsJson);
     this.key = '';
     this.state = {};
+    this.sunTimeOverride = null;
   }
 
   _buildStars(list) {
@@ -175,7 +176,8 @@ export class Sky {
 
   /** Update for race time t. Returns lighting state (physical units). */
   update(t, lat, lon, obsY, mode) {
-    const ms = mode === 'day' ? raceTimeToMs(4 * 3600 + 1800) : raceTimeToMs(t); // day mode: 10:30 PDT
+    // day mode: 10:30 PDT. sunTimeOverride (dev only, BA.debug.setSunTime) decouples sun/sky time from race time
+    const ms = mode === 'day' ? raceTimeToMs(4 * 3600 + 1800) : raceTimeToMs(this.sunTimeOverride ?? t);
     const sp = sunPosition(ms, lat, lon);
     const el = sp.alt * Math.PI / 180;
     const dir = altAzToWorld(sp.alt, sp.az, lat, lon);

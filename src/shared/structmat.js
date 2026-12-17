@@ -3,6 +3,7 @@
 // floodlighting, Art Deco fluting, truss cut-outs and lit windows.
 import * as THREE from 'three';
 import { SKY_GLSL } from '../engine/sky.js';
+import { SUNSHADOW_GLSL } from '../engine/sunshadow.js';
 
 const VS = /* glsl */`
 attribute vec2 uvT;
@@ -42,7 +43,9 @@ uniform vec2 uFlute;       // spacing (m), depth
 uniform vec3 uAxis;        // structure's long axis (for fluting / flood facing)
 uniform float uRough;
 uniform float uWin;        // lit window luminance (pre-exposed)
+uniform vec3 uGroundE;     // ground-reflected irradiance (pre-exposed), 0 at night
 ${SKY_GLSL}
+${SUNSHADOW_GLSL}
 #include <logdepthbuf_pars_fragment>
 float h21(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
 void main(){
@@ -65,7 +68,9 @@ void main(){
   float f = 0.5 + 0.5 * cos(c / uFlute.x * 6.2831);
   alb *= 1.0 - uFlute.y * f;
   #endif
-  vec3 E = uSunE * max(dot(N, uSunDirW), 0.0) + uSkyE * (0.55 + 0.45 * N.y);
+  // sun gated by the terrain horizon (structures are tall: receiver ~8 m above the local ground) and near cast shadows
+  float sv = baTerrainSun(vW, 8.0) * baCastShadow(vW, N);
+  vec3 E = uSunE * max(dot(N, uSunDirW), 0.0) * sv + uSkyE * (0.55 + 0.45 * N.y) + uGroundE * (0.5 - 0.5 * N.y);
   vec3 hl = uHeadPos - vW; float hd = length(hl); hl /= hd;
   float spot = headProfile(dot(-hl, uHeadDir));
   E += uHead.rgb * spot * max(dot(N, hl), 0.0) / (hd * hd + 1.5);
