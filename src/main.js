@@ -8,6 +8,7 @@ import { Runner } from './engine/runner.js';
 import { CameraRig } from './engine/camera.js';
 import { lighting, HEADLAMP_CD } from './engine/lighting.js';
 import { SunShadow, patchBuiltinMaterials } from './engine/sunshadow.js';
+import { setWindowGlass } from './shared/buildings.js';
 import { worldToLL, gridBearing } from './engine/geo.js';
 import { twilightPhase, gridConvergence } from './astro.js';
 import { Water } from './shared/water.js';
@@ -60,7 +61,7 @@ class App {
     this.scene.add(this.sky.dome, this.sky.stars);
     this.terrain = new Terrain({ renderer: r, manifest: man, base: `${DATA}/terrain`, quality: this.state.quality, sky: this.sky });
     this.scene.add(this.terrain.mesh);
-    this.water = new Water(this.terrain.uniforms);
+    this.water = new Water(this.terrain.uniforms, this.terrain.material.defines);
     this.scene.add(this.water.group);
     // object lighting (three.js lights; intensities are pre-exposed each frame)
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.sun, this.sun.target);
@@ -177,15 +178,23 @@ class App {
     U.uSunE.value.set(L.sunE[0] * E, L.sunE[1] * E, L.sunE[2] * E);
     U.uSkyE.value.set(L.ambient[0] * E, L.ambient[1] * E, L.ambient[2] * E);
     U.uTime.value = t;
+    // aerial perspective: clear marine air by day (visibility ~45 km: beta = 3.912 / 45 km); the approved night value below the horizon
+    U.uHaze.value = 1.3e-4 + (8.7e-5 - 1.3e-4) * L.dayF;
     // three.js lights for meshes
     const sd = sky.sunDir;
     this.sun.position.set(p.x + sd[0] * 1000, p.y + sd[1] * 1000, p.z + sd[2] * 1000); this.sun.target.position.set(p.x, p.y, p.z);
     const se = Math.max(L.sunE[0], L.sunE[1], L.sunE[2]) || 1;
     this.sun.color.setRGB(L.sunE[0] / se, L.sunE[1] / se, L.sunE[2] / se); this.sun.intensity = sd[1] > -0.01 ? se * E : 0;
     const ae = Math.max(...L.ambient) || 1;
-    this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB(0.25 * L.ambient[0] / ae, 0.27 * L.ambient[1] / ae, 0.22 * L.ambient[2] / ae);
+    // ground-reflected light: rho_ground x horizontal illuminance (sun in the open, plus sky), by day only
+    const rho = this.groundRho(d), Eg = (sd[1] > 0 ? L.sunE.map(v => v * sd[1] * L.sunVis * (1 - 0.8 * L.canopy)) : [0, 0, 0]).map((v, c) => (v + L.ambient[c]) * rho[c] * L.dayF);
+    U.uGroundE.value.set(Eg[0] * E, Eg[1] * E, Eg[2] * E); U.uDayF.value = L.dayF; U.uCanopyNear.value = L.canopy;
+    this.terrain.trail.update(c, d, U);
+    const gN = 1 - L.dayF; // night: the approved 0.25 x sky ground colour
+    this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB((0.25 * L.ambient[0] * gN + Eg[0]) / ae, (0.27 * L.ambient[1] * gN + Eg[1]) / ae, (0.22 * L.ambient[2] * gN + Eg[2]) / ae);
     this.hemi.intensity = ae * E;
     this.updateShadows(sky, L, p);
+    { const g = 0.06 * E / Math.PI; setWindowGlass(L.ambient[0] * g, L.ambient[1] * g, L.ambient[2] * g); } // panes: ~6 % of the sky radiance (skyE / pi)
     // runner
     const vel = c.stream('vel', t);
     // grade from the DEM-derived track profile (20 m baseline), not the GPS stream
@@ -225,6 +234,16 @@ class App {
     this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
     // info for HUD / API
     this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
+  }
+
+  /** mean ground albedo around the runner (near imagery, 9 points over +-40 m of course), default grassland */
+  groundRho(d) {
+    const acc = [0, 0, 0]; let n = 0;
+    for (const k of [-40, -20, 0, 20, 40]) {
+      const q = this.course.at(Math.min(this.course.total, Math.max(0, d + k)));
+      for (const [ox, oz] of [[0, 0], [12, 0], [-12, 0], [0, 12], [0, -12]]) { const a = this.terrain.albedoAt(q.x + ox, q.z + oz); if (a) { for (let c = 0; c < 3; c++) acc[c] += a[c]; n++; } }
+    }
+    return n ? acc.map(v => Math.min(0.35, v / n)) : [0.09, 0.10, 0.06];
   }
 
   /** exposure inputs derived from t: terrain-horizon sunlight and canopy cover averaged along the course (no frame history) */
