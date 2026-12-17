@@ -13,8 +13,8 @@
 //     FAR_KEEP stay; thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover;
 //     forest-edge and ridge trees rank first (EDGE_RANK) so silhouettes and edges stay intact
 // Shrubs and understory plants follow the same scheme with two levels (STRI_NEAR, STRI_MID).
-// The triangle, far-tree and shrub budgets are multiplied by the quality setting's `veg` factor
-// (main.js QUALITY); the instance budgets are capacities and stay fixed.
+// The triangle, far-tree and shrub budgets below are base values, multiplied by the `veg` factor of the
+// render settings (main.js RENDER, 1.3); the instance budgets are capacities and stay fixed.
 // Foliage over the trail corridor is lifted in the vertex shader (trail records from the
 // pipeline), so no crown geometry is below 6 m within 3.5 m of the course centreline.
 import * as THREE from 'three';
@@ -29,8 +29,8 @@ const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b
 const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu', CEAN = SHRUB_SP.indexOf('n');
 const NEAR_MAX_R = 55;                                              // detailed crowns only within this distance
 const NEAR_BUDGET = 320, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instance capacity per species and level
-const TRI_NEAR = 195e3, TRI_MID = 190e3, FAR_KEEP = 9000;           // tree budgets in the view cone at medium quality: triangles (detailed, mid), instances (far)
-const STRI_NEAR = 60e3, STRI_MID = 60e3;                            // shrub / understory triangle budgets (detailed, mid) at medium quality
+const TRI_NEAR = 195e3, TRI_MID = 190e3, FAR_KEEP = 9000;           // base tree budgets in the view cone: triangles (detailed, mid), instances (far)
+const STRI_NEAR = 60e3, STRI_MID = 60e3;                            // base shrub / understory triangle budgets (detailed, mid)
 const EDGE_RANK = 0.3;                                              // forest-edge and ridge trees: rank scaled by this (kept 1 / 0.3 times as often)
 const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells

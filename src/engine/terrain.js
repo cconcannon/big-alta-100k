@@ -131,7 +131,7 @@ uniform vec4 uLocalP[16]; uniform vec4 uLocalC[16]; // world pos + range; rgb*I 
 uniform float uHaze;      // extinction (1/m) at sea level
 uniform float uTime;
 uniform float uDetail;
-uniform float uDetailR;   // procedural detail radius (m), by quality
+uniform float uDetailR;   // procedural detail radius (m)
 uniform vec3 uGroundE;    // pre-exposed ground-reflected irradiance (rho * E_horizontal), 0 at night
 uniform float uCanopyNear; // canopy cover around the runner (contract 2), 0..1
 uniform vec3 uCanopyFill;  // pre-exposed diffuse light under full crown cover (leaf transmission + scattering, lighting.js)
@@ -510,17 +510,15 @@ class LayerSet {
 }
 
 export class Terrain {
-  constructor({ renderer, manifest, base, quality, sky, onProgress }) {
+  constructor({ renderer, manifest, base, sky, onProgress }) {
     this.renderer = renderer; this.man = manifest; this.base = base; this.sky = sky;
-    const q = quality || 'medium';
-    this.NEAR_MAX = { low: 4, medium: 6, high: 8 }[q] || 6;
-    this.MID_MAX = { low: 4, medium: 6, high: 6 }[q] || 6;
-    this.R0 = { low: 50, medium: 70, high: 100 }[q] || 70;
+    this.NEAR_MAX = 8;  // near blocks kept on the GPU
+    this.MID_MAX = 6;   // mid blocks
+    this.R0 = 100;      // m, radius of the finest terrain mesh ring
     const nm = manifest.near, mm = manifest.mid, fm = manifest.far;
     this.nearSize = nm.size; this.midSize = mm.size;
     this.near = new LayerSet(this.NEAR_MAX, nm.hres, nm.cres, 'near');
-    this.midHalf = q !== 'high';
-    this.mid = new LayerSet(this.MID_MAX, mm.hres, this.midHalf ? mm.cres / 2 : mm.cres, 'mid');
+    this.mid = new LayerSet(this.MID_MAX, mm.hres, mm.cres, 'mid');
     this.far = { H: null, N: null, C: null, heights: null, hres: fm.hres };
     this.trail = new TrailMap();
     this.nearIndex = new Map(nm.blocks.map(b => [b.name, b]));
@@ -545,7 +543,7 @@ export class Terrain {
       ...sky.uniforms,
     };
     const defines = { NEAR_MAX: this.NEAR_MAX, MID_MAX: this.MID_MAX };
-    this.sunShadow = new SunShadow(renderer, this.uniforms, defines, q);
+    this.sunShadow = new SunShadow(renderer, this.uniforms, defines);
     Object.assign(this.uniforms, this.sunShadow.uniforms);
     const tg = TERRAIN_GLSL;
     this.material = new THREE.ShaderMaterial({
@@ -635,7 +633,7 @@ export class Terrain {
       Object.assign(s, { name: w.b.name, ix: w.b.ix, iz: w.b.iz, x0: w.b.ix * size, z0: w.b.iz * size, state: 'loading', heights: null });
       set.info[slot].z = 0;
       const res = size / (set.hres - 1);
-      this._job({ kind, name: w.b.name, res, half: kind === 'mid' && this.midHalf }).then(r => {
+      this._job({ kind, name: w.b.name, res }).then(r => {
         if (s.name !== w.b.name) return; // slot was reassigned
         set.put(slot, r); s.state = 'ready'; this.stats.loads++;
         this._updateInfo(set, size);

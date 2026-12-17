@@ -20,14 +20,11 @@ import { Exporter } from './engine/export.js';
 import { SEGMENTS, AID_STATIONS, FINISH, segmentAt } from './segments/index.js';
 
 const DATA = 'data';
-// Quality settings. low: no sun shadow map (terrain horizon shadows only), no MSAA, 3 bloom levels, coarse
-// horizon maps, procedural ground detail to 60 m, 60 % render scale. medium: 2048 shadow map over 140 m, 4x MSAA.
-// high: 4096 over 180 m, finer horizon maps, full resolution. (Terrain block counts and LOD ranges: terrain.js.)
-const QUALITY = {
-  low: { shadowMap: 0, shadowR: 45, msaa: 0, bloomLevels: 3, detailR: 60, veg: 0.55 },
-  medium: { shadowMap: 2048, shadowR: 70, msaa: 4, bloomLevels: 5, detailR: 140, veg: 1 },
-  high: { shadowMap: 4096, shadowR: 90, msaa: 4, bloomLevels: 5, detailR: 140, veg: 1.3 },
-};
+// One set of render settings, for every device (there is deliberately no quality option and no automatic
+// reduction: the scene is always drawn at its best). Sun shadow map 4096 px over 180 m, 4x MSAA, 5 bloom levels,
+// procedural ground detail to 140 m, vegetation budgets x1.3 (features.js), up to 2 device pixels per CSS pixel.
+// Terrain block counts and LOD ranges are in terrain.js, horizon map sizes in sunshadow.js.
+const RENDER = { shadowMap: 4096, shadowR: 90, msaa: 4, bloomLevels: 5, detailR: 140, veg: 1.3, maxPixelRatio: 2 };
 const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 240, 480];
 const store = {
   get(k) { try { return window.localStorage.getItem('ba100k.' + k); } catch (e) { return null; } },
@@ -55,14 +52,12 @@ function coveredKm(course, man) {
 
 class App {
   constructor() {
-    this.state = { t: 0, playing: false, speed: 5, mode: 'chase', light: 'race', quality: 'medium', hud: true };
+    this.state = { t: 0, playing: false, speed: 5, mode: 'chase', light: 'race', hud: true };
     this.ready = new Promise((res, rej) => { this._res = res; this._rej = rej; });
   }
 
   async boot() {
     const q = new URLSearchParams(location.search);
-    const qual = q.get('quality') || store.get('quality') || 'medium';
-    this.state.quality = ['low', 'medium', 'high'].includes(qual) ? qual : 'medium';
     this.ui = new UI(this);
     if (!webglAvailable()) { this.ui.fatal('This fly-through needs WebGL 2, which is not available in this browser right now.', 'Try another browser, turn on hardware acceleration, or update your graphics drivers.'); this._rej(new Error('WebGL 2 unavailable')); return; }
     this.ui.loading(0.02, 'Loading course…');
@@ -85,9 +80,8 @@ class App {
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!q.get('test') });
     r.toneMapping = THREE.NoToneMapping;
     r.outputColorSpace = THREE.LinearSRGBColorSpace; // post pass encodes sRGB itself
-    // quality settings (what each one means is tabulated in QUALITY below)
-    const QC = QUALITY[this.state.quality]; this.qc = QC;
-    r.shadowMap.enabled = QC.shadowMap > 0; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
+    const QC = RENDER; this.qc = QC;
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
     this.renderer = r;
     // A shader that the graphics driver rejects just leaves its objects out of the picture (no ground, no trees).
     // Keep what the driver said, warn on the page and list it in the Help panel, so a screenshot is enough to
@@ -99,19 +93,19 @@ class App {
       console.error('THREE.WebGLProgram: shader error: ' + log);
       glFail(log.replace(/\s+/g, ' ').slice(0, 280));
     };
-    canvas.addEventListener('webglcontextlost', () => glFail('The graphics context was lost (usually graphics memory ran out). Reload, or choose a lower quality.'));
+    canvas.addEventListener('webglcontextlost', () => glFail('The graphics context was lost (usually graphics memory ran out). Reload the page; closing other tabs and apps frees graphics memory.'));
     this.post = new PostFX(r, QC.msaa, QC.bloomLevels);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.15, 400000);
     this.sky = new Sky(stars);
     this.scene.add(this.sky.dome, this.sky.stars);
-    this.terrain = new Terrain({ renderer: r, manifest: man, base: `${DATA}/terrain`, quality: this.state.quality, sky: this.sky });
+    this.terrain = new Terrain({ renderer: r, manifest: man, base: `${DATA}/terrain`, sky: this.sky });
     this.scene.add(this.terrain.mesh);
     this.water = new Water(this.terrain.uniforms, this.terrain.material.defines);
     this.scene.add(this.water.group);
     // object lighting (three.js lights; intensities are pre-exposed each frame)
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.sun, this.sun.target);
-    { const N = QC.shadowMap || 256, R = QC.shadowR;
+    { const N = Math.min(QC.shadowMap, r.capabilities.maxTextureSize), R = QC.shadowR; // (every WebGL2 device offers at least 2048)
       const sh = this.sun.shadow; sh.mapSize.set(N, N); Object.assign(sh.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 1400 });
       sh.camera.updateProjectionMatrix(); sh.bias = -0.0002; sh.normalBias = 0.04; sh.radius = 1.5; this.shadowR = R; }
     patchBuiltinMaterials(this.terrain.uniforms);
@@ -186,8 +180,7 @@ class App {
   resize() {
     if (this.exporter.active) return;
     const w = Math.max(2, window.innerWidth), h = Math.max(2, window.innerHeight);
-    const scale = this.resScale ?? ({ low: 0.6, medium: 0.85, high: 1 }[this.state.quality]);
-    const pr = Math.min(window.devicePixelRatio || 1, this.state.quality === 'high' ? 2 : 1.5) * scale;
+    const pr = Math.min(window.devicePixelRatio || 1, RENDER.maxPixelRatio);
     this.setRenderSize(Math.round(w * pr), Math.round(h * pr), w, h);
   }
   setRenderSize(pw, ph, cssW, cssH) {
@@ -224,7 +217,6 @@ class App {
   setCamera(m) { this.state.mode = m === 'first' ? 'first' : 'chase'; this.rig.mode = this.state.mode; this.rig.yaw = 0; this.rig.pitch = 0; this.ui.sync(); this.dirty = true; }
   setLook(yaw, pitch) { this.rig.yaw = +yaw; this.rig.pitch = +pitch; this.dirty = true; }
   setLightMode(m) { this.state.light = m === 'day' ? 'day' : 'race'; this.ui.sync(); this.dirty = true; }
-  setQuality(q) { store.set('quality', q); if (q !== this.state.quality) { this.ui.toast('Reloading at the new quality…'); setTimeout(() => location.reload(), 400); } }
 
   /** Update everything for race time t. Pure function of (t, state, look offsets). */
   updateScene(t, opts = {}) {
@@ -348,7 +340,7 @@ class App {
 
   /** sun cast-shadow frustum (texel-snapped around the runner, biased toward the view) + terrain horizon maps */
   updateShadows(sky, L, p) {
-    const sd = sky.sunDir, on = (sky.sunAlt > -1 && this.state.light === 'race' || this.state.light === 'day') && this.qc.shadowMap > 0;
+    const sd = sky.sunDir, on = (sky.sunAlt > -1 && this.state.light === 'race' || this.state.light === 'day');
     const U = this.terrain.uniforms;
     if (this.sun.castShadow !== on) this.sun.castShadow = on;
     const fwd = this.camera.getWorldDirection(this._v1 || (this._v1 = new THREE.Vector3())); fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
@@ -410,18 +402,9 @@ class App {
       }
     } else this.buffering = false;
     this.renderOnce();
-    // fps + automatic resolution scaling
+    // fps (HUD)
     const a = this.fpsAcc; a.n++; a.t += dt;
-    if (a.t > 1) {
-      a.fps = a.n / a.t; a.n = 0; a.t = 0;
-      if (this.autoScale !== false) {
-        const cur = this.resScale ?? ({ low: 0.6, medium: 0.85, high: 1 }[st.quality]);
-        let next = cur;
-        if (a.fps < 40 && cur > 0.5) next = Math.max(0.5, cur - 0.1);
-        else if (a.fps > 58 && cur < 1) next = Math.min(1, cur + 0.05);
-        if (Math.abs(next - cur) > 0.01) { this.resScale = next; this.resize(); }
-      }
-    }
+    if (a.t > 1) { a.fps = a.n / a.t; a.n = 0; a.t = 0; }
   }
 
   /** what the graphics driver offers, and anything it rejected (Help panel, tests) */

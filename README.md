@@ -76,7 +76,7 @@ resident blocks and feature blocks must return to the baseline), `--skip-export`
 playback speed; default 5) and `--params`.
 
 Deep links and dev query parameters: `?km=36.2&cam=first&speed=5&light=race` (also `t=` race seconds,
-`yaw=`, `pitch=`, `skip=1` skip stops, `quality=low|medium|high`, `test=1`, `autoplay=0`). `?unlock=1` (dev) opens every
+`yaw=`, `pitch=`, `skip=1` skip stops, `test=1`, `autoplay=0`). `?unlock=1` (dev) opens every
 stretch of the timeline that has near tiles, whatever `built_km` says; `?unlock=all` opens the whole course on
 coarse terrain where tiles are missing. `node tools/build.mjs --scan` (dev) also ships tiles that are on disk
 but not yet in the manifest (a data build in progress), so `?unlock=1` can preview them.
@@ -164,7 +164,7 @@ pipeline/            Python, produces data/out/ (deterministic global tile grid)
   lights.py          street lights along Overture roads per mid block
   stars.py, landmarks.py
 src/
-  main.js, ui.js     app, quality table, window.BA API, HUD, transport, timeline
+  main.js, ui.js     app, render settings, window.BA API, HUD, transport, timeline
   astro.js           NOAA/Meeus sun, GMST, IAU-1976 precession, equatorial -> world matrix
   engine/            terrain.js (CDLOD, trail surface map), decode.js + loader_worker.js (block decoding),
                      sky.js + atmosphere.js (sky, LUT), sunshadow.js (horizon maps, shadow map), postfx.js,
@@ -180,10 +180,10 @@ quadtree with 14 levels (leaf 32 m, 1 m vertex spacing near the eye) and vertex 
 The vertex shader samples heights from three levels (near and mid texture arrays, one far texture) and blends
 across block seams; `Terrain.heightAt` runs the same sampling on the CPU, so the runner, camera and landmarks sit
 exactly on the rendered surface. The fragment shader adds procedural grass/flower/dirt/gravel/asphalt/rock detail
-within 60 m (low quality) or 140 m, guided by a path-coverage mask (Overture paths + the course) and a 1 m trail
+within 140 m, guided by a path-coverage mask (Overture paths + the course) and a 1 m trail
 surface map around the runner (surface code, lateral offset and along-track distance; tread edges from a filtered
 distance field; at stops the tread is drawn as one straight piece). Blocks are decoded in Web Workers into a fixed
-number of slots (near 4/6/8, mid 4/6/6 for low/medium/high), nearest first to weighted focus points (the runner,
+number of slots (8 near, 6 mid), nearest first to weighted focus points (the runner,
 points ahead along the course, 300 m behind, the camera); a slot whose block is no longer wanted is reused.
 
 **Trail** (`pipeline/track.py`). The GPS is resampled to 2 m nodes and map-matched (Viterbi) to Overture paths and
@@ -222,8 +222,8 @@ detailed ~250–700, mid ~40–90, far 6–20 triangles; shrubs: two levels), so
 partition is recomputed when the camera pose, snapped to 8 m and 1/16 turn, changes; a view cone culls cells beyond
 40 m. Detailed trees reach at most 55 m and stop at 200 k triangles or their instance budget (320 per species); mid
 trees stop at 200 k triangles, their instance budget (2,200 per species) or 900 m; beyond, out to 3.2 km, trees are thinned so that about 9,500 remain
-(edge and ridge trees first); shrubs reach 150 m. Triangle, far-tree and shrub budgets are scaled by the quality
-`veg` factor. Only plants that can shadow the shadow-map frustum go to the shadow pass.
+(edge and ridge trees first); shrubs reach 150 m. These triangle, far-tree and shrub budgets are base values; the render settings multiply
+them by 1.3 (`veg`). Only plants that can shadow the shadow-map frustum go to the shadow pass.
 
 **Footbridges** (`src/shared/footbridges.js`) are built from course spans of kind `footbridge`: a plank deck on two
 stringers along the course line (deck width from the span), posts about every 2 m and two rails a side, built
@@ -269,19 +269,20 @@ beam themselves, and three.js materials get the same pattern through a patched s
 Headlights fade out between a sun altitude of −5° and −2.5°, the moonlight between −8° and −2°
 (`src/engine/lighting.js`).
 
-*Quality* (`QUALITY` in `src/main.js`, `?quality=` or the settings, default medium):
+*Render settings* (`RENDER` in `src/main.js`). There is one set, used on every device: no quality option, no
+`?quality=` parameter and no automatic reduction, on request ("high all the time"). A device that cannot keep up
+shows a lower frame rate, not a simpler or softer picture.
 
-| | low | medium | high |
-|---|---|---|---|
-| sun shadow map | none (horizon shadows only) | 2048² over 140 m | 4096² over 180 m |
-| horizon maps (fine / coarse texels) | 256² / 256² | 512² / 512² | 1024² / 512² |
-| MSAA (multisample anti-aliasing) | off | 4× | 4× |
-| bloom levels | 3 | 5 | 5 |
-| procedural ground detail | 60 m | 140 m | 140 m |
-| vegetation `veg` factor | 0.55 | 1 | 1.3 |
-| render scale | 0.6 | 0.85 | 1 |
-
-The render scale then adapts between 0.5 and 1 to keep the frame rate between 40 and 58 fps.
+| | |
+|---|---|
+| sun shadow map | 4096² over 180 m (limited to the device's largest texture) |
+| horizon maps (fine / coarse texels) | 1024² / 512² |
+| MSAA (multisample anti-aliasing) | 4× |
+| bloom levels | 5 |
+| procedural ground detail | 140 m |
+| vegetation `veg` factor | 1.3 |
+| terrain | 8 near and 6 mid blocks loaded, mid colour at full resolution, finest mesh ring 100 m |
+| resolution | the window's, at up to 2 device pixels per CSS pixel |
 
 **Golden Gate Bridge** (`segments/seg01_bridge.js`). It is anchored on surveyed tower centres
 (N 37.82551,−122.47931; S 37.81402,−122.47799: 1280 m main span). NAIP is not used for

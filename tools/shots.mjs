@@ -45,10 +45,9 @@ const logs = [], external = [];
 page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') logs.push(`${m.type()}: ${m.text()}`); });
 page.on('pageerror', e => logs.push('pageerror: ' + e.message));
 page.on('request', r => { if (!r.url().startsWith(ORIGIN) && !r.url().startsWith('blob:') && !r.url().startsWith('data:')) external.push(r.url()); });
-await page.goto(`${ORIGIN}index.html?test=1&quality=${opt('quality', 'medium')}&speed=${opt('speed', 5)}${opt('params', '') ? '&' + opt('params') : ''}`);
+await page.goto(`${ORIGIN}index.html?test=1&speed=${opt('speed', 5)}${opt('params', '') ? '&' + opt('params') : ''}`);
 await page.waitForFunction(() => window.BA && window.BA.app && window.BA.app.terrain, null, { timeout: 120000 });
 await page.evaluate(() => window.BA.ready);
-await page.evaluate(() => { window.BA.app.autoScale = false; });
 const results = [];
 for (const s of shots) {
   const t0 = Date.now();

@@ -138,9 +138,9 @@ function rt(n) {
 }
 
 export class SunShadow {
-  constructor(renderer, terrainUniforms, defines, quality) {
+  constructor(renderer, terrainUniforms, defines) {
     this.renderer = renderer;
-    const fineN = { low: 256, medium: 512, high: 1024 }[quality] || 512, coarseN = quality === 'low' ? 256 : 512;
+    const fineN = 1024, coarseN = 512;
     // level: texture size, region size (m), recentre grid (m), march params
     this.levels = [
       { n: fineN, size: 3072, grid: 512, march: [2.5, 1.13, 64], sky: [2.0, 1.45, 11] },

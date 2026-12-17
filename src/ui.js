@@ -25,7 +25,7 @@ export class UI {
   glNotice() { const el = $('glNotice'); el.textContent = 'Part of the scene cannot be drawn on this device. Tap for details.'; el.classList.remove('hidden'); this.glDetails(); }
   glDetails() {
     const g = this.app.glInfo(), el = $('glInfo');
-    el.textContent = `Graphics: ${g.renderer} · ${g.textureUnits} texture units · textures up to ${g.maxTextureSize} px · ${this.app.state.quality} quality`
+    el.textContent = `Graphics: ${g.renderer} · ${g.textureUnits} texture units · textures up to ${g.maxTextureSize} px`
       + (g.errors.length ? ` · ${g.errors.length} error${g.errors.length > 1 ? 's' : ''}: ${g.errors.join(' ‖ ')}` : ' · no errors');
     el.classList.toggle('bad', g.errors.length > 0);
   }
@@ -45,8 +45,6 @@ export class UI {
     $('btnCam').onclick = () => app.setCamera(st.mode === 'chase' ? 'first' : 'chase');
     $('btnLight').onclick = () => app.setLightMode(st.light === 'race' ? 'day' : 'race');
     $('btnRecenter').onclick = () => app.setLook(0, 0);
-    $('selQuality').value = st.quality;
-    $('selQuality').onchange = (e) => app.setQuality(e.target.value);
     $('btnHelp').onclick = () => { this.glDetails(); $('help').classList.toggle('hidden'); };
     $('glNotice').onclick = () => { $('glNotice').classList.add('hidden'); this.glDetails(); $('help').classList.remove('hidden'); };
     $('btnHelpClose').onclick = () => $('help').classList.add('hidden');
@@ -245,7 +243,7 @@ export class UI {
     $('hPlace').textContent = place;
     $('hTrail').textContent = trail === place ? '' : trail;
     const fps = app.fpsAcc?.fps || 0;
-    $('hPerf').textContent = `${fps ? fps.toFixed(0) + ' fps · ' : ''}${app.state.quality} · ${Math.round((app.resScale ?? 1) * 100)}% res`;
+    $('hPerf').textContent = fps ? `${fps.toFixed(0)} fps` : '';
     $('hNote').textContent = app.state.light === 'day' ? 'Daylight inspection mode: lighting is not race-accurate' : '';
     $('tLabel').textContent = `${$('hClock').textContent} PDT · km ${(i.d / 1000).toFixed(2)}`;
     this.drawCursor();
