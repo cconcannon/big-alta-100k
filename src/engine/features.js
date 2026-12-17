@@ -12,6 +12,7 @@
 //   * beyond that, trees are thinned with keep-probability p ~ (rMid/d)^2, scaled so that about
 //     FAR_KEEP stay; thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover;
 //     forest-edge and ridge trees rank first (EDGE_RANK) so silhouettes and edges stay intact
+// Shrubs and understory plants follow the same scheme with two levels (STRI_NEAR, STRI_MID).
 // The triangle, far-tree and shrub budgets are multiplied by the quality setting's `veg` factor
 // (main.js QUALITY); the instance budgets are capacities and stay fixed.
 // Foliage over the trail corridor is lifted in the vertex shader (trail records from the
@@ -28,7 +29,8 @@ const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b
 const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu', CEAN = SHRUB_SP.indexOf('n');
 const NEAR_MAX_R = 55;                                              // detailed crowns only within this distance
 const NEAR_BUDGET = 320, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instance capacity per species and level
-const TRI_NEAR = 200e3, TRI_MID = 200e3, FAR_KEEP = 9500;           // tree budgets in the view cone at medium quality: triangles (detailed, mid), instances (far)
+const TRI_NEAR = 195e3, TRI_MID = 190e3, FAR_KEEP = 9000;           // tree budgets in the view cone at medium quality: triangles (detailed, mid), instances (far)
+const STRI_NEAR = 60e3, STRI_MID = 60e3;                            // shrub / understory triangle budgets (detailed, mid) at medium quality
 const EDGE_RANK = 0.3;                                              // forest-edge and ridge trees: rank scaled by this (kept 1 / 0.3 times as often)
 const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
@@ -104,7 +106,9 @@ export class Features {
     this.sm = [...SHRUB_SP].map(k => [mk(SG.hi[k], SNEAR_BUDGET, true, k === 'f' ? this.fernMat : this.mat), mk(SG.mid[k], SMID_BUDGET, false, k === 'f' ? this.fernMat : this.mat)]);
     this.tris = { tree: [...TREE_SP].map(k => [TG.hi[k], TG.mid[k], TG.far[k]].map(g => g.attributes.position.count / 3)), shrub: [...SHRUB_SP].map(k => [SG.hi[k], SG.mid[k]].map(g => g.attributes.position.count / 3)) };
     this.hist = new Float32Array(Math.ceil(FAR_R / 4) + 2);
-    this.hists = [0, 1, 2, 3].map(() => new Float32Array(this.hist.length)); // detailed triangles, mid triangles, plain far trees, edge far trees
+    this.hists = [0, 1, 2, 3].map(() => new Float32Array(this.hist.length)); // (unused), mid triangles, plain far trees, edge far trees
+    this.nearN = new Float32Array(NEAR_MAX_R + 1); this.nearT = new Float32Array(NEAR_MAX_R + 1);
+    this.snN = new Float32Array(46); this.snT = new Float32Array(46); this.shT = new Float32Array(SHRUB_FAR / 2 + 2); // shrubs: exact near histogram, mid triangles by cell
     this.last = { near: 0, mid: 0, far: 0, snear: 0, smid: 0, rNear: 0, rMid: 0, k: 1 };
   }
   settled() {
@@ -207,6 +211,10 @@ export class Features {
       o.ord = Uint32Array.from(ord); o.start = new Uint32Array(NC * NC + 1);
       for (let i = 0; i < n; i++) o.start[cell[i] + 1]++;
       for (let c = 0; c < NC * NC; c++) o.start[c + 1] += o.start[c];
+      if (!isTree) {
+        const cs = o.cells = { mid: new Float32Array(NC * NC) }, st = this.tris.shrub;
+        for (let i = 0; i < n; i++) cs.mid[cell[i]] += st[o.sp[i]][1];
+      }
       if (isTree) {
         // per cell, for the LOD budgets: triangles of the detailed and mid models (understory trees apart: they
         // are dropped beyond 160 m) and the number of plain and of edge / ridge trees that can be drawn far
@@ -275,7 +283,11 @@ export class Features {
     // ---- pass 1: candidate cells, histograms of plant counts by distance
     const cells = [];
     const hist = this.hist; hist.fill(0); const shist = new Float32Array(SHRUB_FAR / 2 + 2);
-    const [hHi, hMid, hPlain, hEdge] = this.hists; for (const h of this.hists) h.fill(0);
+    const [, hMid, hPlain, hEdge] = this.hists; for (const h of this.hists) h.fill(0);
+    // detailed ring: exact per-tree histogram (1 m bins) of instances and detailed-model triangles near the eye
+    const nearN = this.nearN, nearT = this.nearT; nearN.fill(0); nearT.fill(0);
+    const snN = this.snN, snT = this.snT, shT = this.shT; snN.fill(0); snT.fill(0); shT.fill(0);
+    const ttri = this.tris.tree, stri = this.tris.shrub;
     const Q = this.app.qc?.veg ?? 1;
     for (const e of blocks) {
       const v = e.veg;
@@ -292,13 +304,26 @@ export class Features {
         cells.push(v, c, d);
         const hb = Math.min(hist.length - 1, Math.floor(d / 4)), cs = v.trees.cells;
         hist[hb] += nt;
-        if (nt) { hHi[hb] += cs.hi[c]; hMid[hb] += cs.mid[c] + (d < 160 ? cs.midSub[c] : 0); hPlain[hb] += cs.plain[c]; hEdge[hb] += cs.edge[c]; }
-        if (d < SHRUB_FAR + 23) shist[Math.min(shist.length - 1, Math.floor(d / 2))] += ns;
+        if (nt) { hMid[hb] += cs.mid[c] + (d < 160 ? cs.midSub[c] : 0); hPlain[hb] += cs.plain[c]; hEdge[hb] += cs.edge[c]; }
+        if (nt && d < NEAR_MAX_R + 23) {
+          const T = v.trees;
+          for (let k = T.start[c]; k < T.start[c + 1]; k++) {
+            const i = T.ord[k], dd = Math.hypot(T.x[i] - cx, T.z[i] - cz);
+            if (dd < NEAR_MAX_R) { nearN[dd | 0]++; nearT[dd | 0] += ttri[T.sp[i]][0]; }
+          }
+        }
+        if (d < SHRUB_FAR + 23) { const sb = Math.min(shist.length - 1, Math.floor(d / 2)); shist[sb] += ns; shT[sb] += v.shrubs.cells.mid[c]; }
+        if (ns && d < 45 + 23) {
+          const S = v.shrubs;
+          for (let k = S.start[c]; k < S.start[c + 1]; k++) {
+            const i = S.ord[k], dd = Math.hypot(S.x[i] - cx, S.z[i] - cz);
+            if (dd < 45) { snN[dd | 0]++; snT[dd | 0] += stri[S.sp[i]][0]; }
+          }
+        }
       }
     }
-    let acc = 0, tri = 0, rNear = 150, rMid = 900;
-    for (let b = 0; b < hist.length; b++) { acc += hist[b]; tri += hHi[b]; if (acc > NEAR_BUDGET * 0.9 || tri > TRI_NEAR * Q) { rNear = Math.max(25, Math.min(150, b * 4)); break; } }
-    rNear = Math.min(rNear, NEAR_MAX_R);
+    let acc = 0, tri = 0, rNear = NEAR_MAX_R, rMid = 900;
+    for (let b = 0; b < NEAR_MAX_R; b++) { acc += nearN[b]; tri += nearT[b]; if (acc > NEAR_BUDGET * 0.9 || tri > TRI_NEAR * Q) { rNear = Math.max(8, b); break; } }
     acc = 0; tri = 0;
     for (let b = 0; b < hist.length; b++) {
       acc += hist[b]; if (b * 4 >= rNear) tri += hMid[b];
@@ -310,10 +335,13 @@ export class Features {
     const kept = (k) => { let E = 0; for (let b = b0; b < hist.length; b++) { const p = k * fb(b); E += hPlain[b] * p + hEdge[b] * Math.min(1, p / EDGE_RANK); } return E; };
     let kf = 1;
     if (kept(1) > FAR_KEEP * Q) { let lo = 0, hi = 1; for (let i = 0; i < 14; i++) { kf = (lo + hi) / 2; if (kept(kf) > FAR_KEEP * Q) hi = kf; else lo = kf; } kf = lo; }
-    let sNear = 45, sMid = SHRUB_FAR; acc = 0;
-    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > SNEAR_BUDGET * 0.9 * Q) { sNear = Math.max(12, Math.min(45, b * 2)); break; } }
-    acc = 0;
-    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9 * Q) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; } }
+    let sNear = 45, sMid = SHRUB_FAR; acc = 0; tri = 0;
+    for (let b = 0; b < 45; b++) { acc += snN[b]; tri += snT[b]; if (acc > SNEAR_BUDGET * 0.9 * Q || tri > STRI_NEAR * Q) { sNear = Math.max(6, b); break; } }
+    acc = 0; tri = 0;
+    for (let b = 0; b < shist.length; b++) {
+      acc += shist[b]; if (b * 2 >= sNear) tri += shT[b];
+      if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9 * Q || tri > STRI_MID * Q) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; }
+    }
     // ---- pass 2: fill instance buffers
     // per mesh: shadow casters fill from the front, the rest from the back; compacted afterwards
     const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]), tb = this.tm.map(() => [0, 0, 0]), sb = this.sm.map(() => [0, 0]);
