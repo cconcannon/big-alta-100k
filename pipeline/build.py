@@ -90,13 +90,29 @@ def main():
     ap.add_argument("--km", nargs=2, type=float, required=True)
     ap.add_argument("--force", action="store_true", help="rebuild blocks that already exist")
     ap.add_argument("--force-course", action="store_true")
+    ap.add_argument("--force-since", metavar="T", help="resumable forced rebuild: rebuild every output older than T "
+                    "(ISO time like 2026-12-17T18:00:00Z, or unix seconds); re-run with the same T to resume")
     ap.add_argument("--stage", choices=["all", "mid", "near"], default="all", help="mid: far + mid blocks + lights only; near: near blocks + features only")
     ap.add_argument("--shard", nargs=2, type=int, default=[0, 1], metavar=("I", "N"), help="build only near blocks k with k %% N == I (parallel builds over disjoint blocks)")
     a = ap.parse_args()
     t0 = time.time()
+    since = None
+    if a.force_since:
+        from datetime import datetime
+        v = a.force_since
+        since = float(v) if v.replace(".", "").isdigit() else datetime.fromisoformat(v.replace("Z", "+00:00")).timestamp()
+    td = OUT / "terrain"
+    def stale(*names):
+        """--force, or --force-since and an output missing or older than T"""
+        if a.force:
+            return True
+        if since is None:
+            return False
+        return any(not (td / n).exists() or (td / n).stat().st_mtime < since for n in names)
     stamp = course_stamp()
     sp = OUT / "course.stamp"
-    if a.force_course or not (OUT / "course.json").exists() or not sp.exists() or sp.read_text() != stamp:
+    course_stale = since is not None and (not (OUT / "course.json").exists() or (OUT / "course.json").stat().st_mtime < since)
+    if a.force_course or course_stale or not (OUT / "course.json").exists() or not sp.exists() or sp.read_text() != stamp:
         trk.build_course()
         sp.write_text(stamp)
     course = trk.load_course()
@@ -109,16 +125,18 @@ def main():
     si, sn = a.shard
     if a.stage in ("all", "mid") and si == 0:
         stars.build_stars()
-        terrain.build_far(a.force)
+        terrain.build_far(stale("far.h.png", "far.c.jpg"))
         for ix, iz in mb:
-            terrain.build_mid(ix, iz, a.force)
-            lights.build_lights(ix, iz, a.force)
+            nm = block_name("mid", ix, iz)
+            terrain.build_mid(ix, iz, stale(f"{nm}.h.png", f"{nm}.c.jpg"))
+            lights.build_lights(ix, iz, a.force)   # lights depend on Overture roads and mid heights only
     if a.stage in ("all", "near"):
         for k, (ix, iz) in enumerate(nb):
             if k % sn != si:
                 continue
-            terrain.build_near(ix, iz, course, a.force)
-            features.build_features(ix, iz, course, a.force)
+            nm = block_name("near", ix, iz)
+            terrain.build_near(ix, iz, course, stale(f"{nm}.h.png", f"{nm}.c.jpg", f"{nm}.m.png"))
+            features.build_features(ix, iz, course, stale(f"{nm}.f.json"))
     if a.stage == "all" and sn == 1:
         # only a complete, unsharded build may declare the km range as built
         landmarks.build_for_range(a.km[0], a.km[1], a.force)
