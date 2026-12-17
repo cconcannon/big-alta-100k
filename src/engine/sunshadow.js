@@ -20,6 +20,7 @@
 // samplers here instead of six. tools/verify.mjs fails any program that needs more than the guaranteed units.
 import * as THREE from 'three';
 import { TERRAIN_GLSL } from './terrain.js';
+import { HEADBEAM_GLSL } from './lighting.js';
 
 export const AZ_BIN = 0.5;           // deg
 const K_REFR = 7 / 6;                // standard refraction: effective Earth radius 7/6 R
@@ -245,11 +246,14 @@ export function patchBuiltinMaterials(uniforms) {
     if (!fs.includes('#include <lights_fragment_begin>') || !shader.vertexShader.includes('#include <project_vertex>')) return;
     for (const k of ['tHz0', 'tHz1', 'uHz0', 'uHz1', 'uHzT0', 'uHzT1', 'uHzMix', 'uHzOn', 'uSunDirW']) if (patchedUniforms[k]) shader.uniforms[k] = patchedUniforms[k];
     shader.vertexShader = VS_DECL + shader.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n' + VS_CODE);
-    const decl = VS_DECL + 'uniform vec3 uSunDirW;\n' + SUNSHADOW_GLSL.split('float baUnpack')[0];
+    const decl = VS_DECL + 'uniform vec3 uSunDirW;\n' + SUNSHADOW_GLSL.split('float baUnpack')[0] + HEADBEAM_GLSL;
+    // the one spot light is the runner's headlights: the engine's beam pattern in place of three.js's round cone
+    const pars = THREE.ShaderChunk.lights_pars_begin.replace('getSpotAttenuation( spotLight.coneCos, spotLight.penumbraCos, angleCos )',
+      'baBeamShape( - light.direction, - spotLight.direction, normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ) )');
     const lights = THREE.ShaderChunk.lights_fragment_begin
       .replace('getDirectionalLightInfo( directionalLight, directLight );', 'getDirectionalLightInfo( directionalLight, directLight );\n\t\tdirectLight.color *= baSun;')
       .replace('irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal );', 'irradiance += getHemisphereLightIrradiance( hemisphereLights[ i ], geometryNormal ) * baSky;');
-    shader.fragmentShader = decl + fs.replace('#include <lights_fragment_begin>',
+    shader.fragmentShader = decl + fs.replace('#include <lights_pars_begin>', pars).replace('#include <lights_fragment_begin>',
       `float baSun = baTerrainSun(vBAW, 1.0); float baSky = baSkyVis(vBAW.xz);\n${lights}`);
   };
 }

@@ -1,6 +1,7 @@
 // Procedural runner figure (placeholder kit: neutral colours, cap, hydration vest,
 // headlamp) with a cadence-driven run cycle and a power-hike gait.
 import * as THREE from 'three';
+import { HEAD_RANGE, HEAD_PITCH, HEAD_DECAY } from './lighting.js';
 
 function capsule(r, len, mat) {
   const g = new THREE.CapsuleGeometry(r, len, 4, 8);
@@ -51,12 +52,11 @@ export class Runner {
       this.limbs[side] = { sh, el, hip, kn, an };
     }
     this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); // shaded by trees and terrain like its surroundings
-    // headlamp: real spot light for meshes + a faint visible beam cone
-    this.spot = new THREE.SpotLight(0xfff4e6, 0, 80, 0.6, 0.85, 2);
-    this.spot.position.set(0, 0, 0);
-    this.lampAnchor.add(this.spot);
-    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -0.18, -1); this.lampAnchor.add(this.spotTarget);
-    this.spot.target = this.spotTarget;
+    // headlights: a real spot light for meshes (its beam pattern is replaced by the engine's, sunshadow.js). The
+    // light and its target live in the scene, placed each frame by main.js, so they also work in first person
+    // (three.js drops lights under a hidden parent). spotTarget marks the beam axis in chase view.
+    this.spot = new THREE.SpotLight(0xfff7eb, 0, HEAD_RANGE, Math.PI / 2, 1.0, HEAD_DECAY);
+    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -HEAD_PITCH, -1); this.lampAnchor.add(this.spotTarget);
     const coneG = new THREE.ConeGeometry(Math.tan(0.36) * 9, 9, 24, 1, true); coneG.translate(0, -4.5, 0); coneG.rotateX(-Math.PI / 2 + 0.0);
     this.beamMat = new THREE.ShaderMaterial({
       uniforms: { uI: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,

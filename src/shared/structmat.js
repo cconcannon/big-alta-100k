@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { SKY_GLSL } from '../engine/sky.js';
 import { SUNSHADOW_GLSL } from '../engine/sunshadow.js';
+import { NIGHTLIGHT_GLSL } from '../engine/lighting.js';
 
 const VS = /* glsl */`
 attribute vec2 uvT;
@@ -34,8 +35,7 @@ precision highp float;
 varying vec3 vW; varying vec3 vN; varying vec2 vT; varying vec3 vCol;
 uniform vec3 uColor; uniform vec3 uCam;
 uniform vec3 uSunE; uniform vec3 uSkyE; uniform float uHaze;
-uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead;
-float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
+${NIGHTLIGHT_GLSL}
 
 uniform vec4 uFlood;       // rgb (pre-exposed luminance scale), base height
 uniform vec4 uFloodGeo;    // y0, y1 of the lit band, falloff, facing axis weight
@@ -71,9 +71,7 @@ void main(){
   // sun gated by the terrain horizon (structures are tall: receiver ~8 m above the local ground) and near cast shadows
   float sv = baTerrainSun(vW, 8.0) * baCastShadow(vW, N);
   vec3 E = uSunE * max(dot(N, uSunDirW), 0.0) * sv + uSkyE * (0.55 + 0.45 * N.y) + uGroundE * (0.5 - 0.5 * N.y);
-  vec3 hl = uHeadPos - vW; float hd = length(hl); hl /= hd;
-  float spot = headProfile(dot(-hl, uHeadDir));
-  E += uHead.rgb * spot * max(dot(N, hl), 0.0) / (hd * hd + 1.5);
+  E += baMoonlight(N) + baHeadlight(vW, N, 0.0);
   vec3 col = alb / PI * E;
   // floodlighting: luminance band between y0..y1, fading with height, stronger on faces seen from the ground
   if (uFlood.a > 0.0) {

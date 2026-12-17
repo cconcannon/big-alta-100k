@@ -6,7 +6,7 @@ import { Terrain } from './engine/terrain.js';
 import { PostFX } from './engine/postfx.js';
 import { Runner } from './engine/runner.js';
 import { CameraRig } from './engine/camera.js';
-import { lighting, HEADLAMP_CD } from './engine/lighting.js';
+import { lighting, HEAD_I, HEAD_PITCH } from './engine/lighting.js';
 import { SunShadow, patchBuiltinMaterials } from './engine/sunshadow.js';
 import { setWindowGlass } from './shared/buildings.js';
 import { worldToLL, gridBearing } from './engine/geo.js';
@@ -118,8 +118,9 @@ class App {
     this.terrain.uniforms.uSunShadowMat.value = this.sun.shadow.matrix;
     this.terrain.uniforms.uDetailR.value = QC.detailR;
     this.hemi = new THREE.HemisphereLight(0x8899aa, 0x223322, 0); this.scene.add(this.hemi);
+    this.moon = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.moon, this.moon.target); // night key light (lighting.js), no shadows
     this.runner = new Runner();
-    this.scene.add(this.runner.root);
+    this.scene.add(this.runner.root, this.runner.spot, this.runner.spot.target);
     this.rig = new CameraRig(this.camera, this.course, this.terrain, this);
     this.city = new CityLights(this);
     this.scene.add(this.city.group);
@@ -267,6 +268,12 @@ class App {
     const hs = [0, 1, 2].map(i => L.ambient[i] * cK + L.canopyFill[i] * cF);
     this.hemi.color.setRGB(hs[0] / ae, hs[1] / ae, hs[2] / ae); this.hemi.groundColor.setRGB((0.25 * L.ambient[0] * gN + Eg[0]) / ae, (0.27 * L.ambient[1] * gN + Eg[1]) / ae, (0.22 * L.ambient[2] * gN + Eg[2]) / ae);
     this.hemi.intensity = ae * E;
+    // moonlight (night only): the same key light for meshes and for the terrain, structure and water shaders
+    { const m = L.moonE, md = L.moonDir, mx = Math.max(m[0], m[1], m[2]);
+      this.moon.intensity = mx * E; if (mx > 0) this.moon.color.setRGB(m[0] / mx, m[1] / mx, m[2] / mx);
+      this.moon.position.set(p.x + md[0] * 1000, p.y + md[1] * 1000, p.z + md[2] * 1000); this.moon.target.position.set(p.x, p.y, p.z);
+      U.uMoonE.value.set(m[0] * E, m[1] * E, m[2] * E); U.uMoonDir.value.set(md[0], md[1], md[2]);
+      U.uMoonSky.value.set(L.moonSky[0], L.moonSky[1], L.moonSky[2]); }
     this.updateShadows(sky, L, p);
     { const g = 0.3 * E / Math.PI; setWindowGlass(L.ambient[0] * g * L.dayF, L.ambient[1] * g * L.dayF, L.ambient[2] * g * L.dayF, L.dayF); } // panes: ~8 % sky reflection + dim interior seen through the glass, ~30 % of skyE / pi (sky near the horizon is 2-3x brighter than skyE / pi)
     // runner
@@ -282,22 +289,22 @@ class App {
     // camera
     this.rig.update(t, st.speed, ry, c.gaitPhase(t), idle);
     R.root.visible = st.mode === 'chase';
-    // headlamp (both modes): world-space spot for meshes + terrain/water uniforms
-    const head = L.headOn ? HEADLAMP_CD : 0;
-    R.spot.intensity = head * E; R.lampMat.emissiveIntensity = head ? 2000 * E : 0;
+    // headlights (both modes): world-space spot for meshes + terrain/structure/water uniforms
+    const head = HEAD_I * L.head;
+    R.spot.intensity = head * E; R.lampMat.emissiveIntensity = 2000 * L.head * E;
     R.beamMat.uniforms.uI.value = 0;
     const hp = new THREE.Vector3(), hd = new THREE.Vector3();
     if (st.mode === 'first') {
       hp.copy(this.camera.position).add(new THREE.Vector3(0, -0.05, 0));
       // lamp points where the head points (yaw of view, pitched down)
-      this.camera.getWorldDirection(hd); hd.y -= 0.17; hd.normalize();
+      this.camera.getWorldDirection(hd); hd.y -= HEAD_PITCH; hd.normalize();
     } else {
       R.lampAnchor.getWorldPosition(hp);
       R.spotTarget.getWorldPosition(hd); hd.sub(hp).normalize();
     }
     U.uHeadPos.value.copy(hp); U.uHeadDir.value.copy(hd);
-    U.uHead.value.set(head * E, head * E * 0.96, head * E * 0.9, Math.cos(0.42));
-    U.uHeadInner.value = Math.cos(0.16);
+    R.spot.position.copy(hp); R.spot.target.position.copy(hp).add(hd);
+    U.uHead.value.set(head * E, head * E * 0.97, head * E * 0.92);
     // other systems
     this.water.update(this.camera, t);
     this.city.update(t, L, p);

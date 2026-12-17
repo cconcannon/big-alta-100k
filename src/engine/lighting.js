@@ -1,8 +1,60 @@
 // Scene lighting + exposure as a pure function of the sky state and light mode.
 // Units: illuminance in lux, radiance in cd/m2. All values handed to shaders and
 // three.js lights are pre-multiplied by the exposure so the HDR target stays in range.
-export const HEADLAMP_CD = 650;          // centre intensity of the headlamp (cd) -- ~200 lm trail lamp
-export const NIGHT_FILL_LUX = 0.5;       // visibility aid: soft bluish fill (~2x full-moon light), documented in README
+// ---- Night look in race light (sun well below the horizon). Styled on request, not measured: the real moon that
+// morning was a two-day-old crescent, below the horizon before dawn, and a real trail lamp lights a small pool.
+// Headlights: a beam like a car's low beams. Irradiance = HEAD_I * beam / r^HEAD_DECAY (r in m) out to HEAD_RANGE.
+// The beam is a fan, wide to the sides and narrow up and down, with a brighter core on the axis, and the falloff is
+// much gentler than inverse-square (a lamp that concentrates its light toward the horizon): together they light
+// the ground far ahead about as well as the ground a few steps away, instead of a bright pool at the feet.
+export const HEAD_I = 200;               // intensity scale ("cd" at 1 m)
+export const HEAD_DECAY = 0.65;
+export const HEAD_RANGE = 220;           // m, smooth cut-off
+export const HEAD_FAN_H = 0.60;          // rad, Gaussian sigma of the fan to the sides
+export const HEAD_FAN_V = 0.30;          // rad, sigma above and below the axis
+export const HEAD_PITCH = 0.07;          // the axis points this far below the heading (slope of ~7 %)
+// Moonlight: a key light from a fixed direction (no disc is drawn: the moon was not up) plus a soft fill and a
+// faint blue lift of the sky. The lamp-adapted exposure would show true full-moon light (~0.25 lux) as black, so
+// it is ~10 x stronger: what a dark-adapted eye makes of a moonlit landscape, shown beside the headlights.
+export const MOON_DIRECT_LUX = 2.8;      // on a surface facing the light
+export const MOON_AMBIENT_LUX = 1.2;     // added to the night fill
+export const MOON_TINT = [0.66, 0.80, 1.0];
+export const MOON_SKY = [0.0066, 0.0100, 0.0190]; // cd/m2 added to the sky (zenith; a little more toward the horizon)
+const MOON_AZ = 235 * Math.PI / 180, MOON_ALT = 48 * Math.PI / 180; // from the south-west, high enough to shape the hills
+export const MOON_DIR = [Math.cos(MOON_ALT) * Math.sin(MOON_AZ), Math.sin(MOON_ALT), -Math.cos(MOON_ALT) * Math.cos(MOON_AZ)]; // world: x east, y up, z south
+export const NIGHT_FILL_LUX = 0.5;       // base night fill the eye adaptation is computed from (sky and stars keep their approved exposure)
+// Beam pattern, 0..~1, shared by every shader: d = unit vector from the lamp toward the point, ax = beam axis,
+// up = world up, all in one frame (world for the engine's shaders, view space for patched three.js materials).
+export const HEADBEAM_GLSL = /* glsl */`
+float baBeamShape(vec3 d, vec3 ax, vec3 up) {
+  vec3 rt = cross(ax, up); rt /= max(length(rt), 1e-4);
+  float h = atan(dot(d, rt), dot(d, ax));                     // angle to the side
+  float v = asin(clamp(dot(d, cross(rt, ax)), -1.0, 1.0));     // angle above / below the axis
+  float a = acos(clamp(dot(d, ax), -1.0, 1.0));
+  // fan + core + a little spill all round (light off the runner and the ground: no hard edge at the feet)
+  return 0.6 * exp(-h * h * ${(0.5 / HEAD_FAN_H ** 2).toFixed(4)} - v * v * ${(0.5 / HEAD_FAN_V ** 2).toFixed(4)}) + 0.4 * exp(-a * a / 0.07) + 0.06;
+}
+`;
+// Receiving side for the engine's own shaders (terrain, structures, water). Built-in materials get the same
+// lights as a three.js SpotLight with this beam pattern (sunshadow.js patchBuiltinMaterials) and a DirectionalLight.
+export const NIGHTLIGHT_GLSL = HEADBEAM_GLSL + /* glsl */`
+uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec3 uHead; // lamp position, beam axis, pre-exposed intensity
+uniform vec3 uMoonE; uniform vec3 uMoonDir;                       // pre-exposed illuminance, direction to the light
+// beam strength x distance falloff toward wp; l = unit vector from wp to the lamp
+float baHeadBeam(vec3 wp, out vec3 l) {
+  l = uHeadPos - wp; float r = max(length(l), 0.05); l /= r;
+  float w = clamp(1.0 - pow(r / ${HEAD_RANGE.toFixed(1)}, 4.0), 0.0, 1.0);
+  return baBeamShape(-l, uHeadDir, vec3(0.0, 1.0, 0.0)) * w * w / pow(max(r, 0.6), ${HEAD_DECAY.toFixed(3)});
+}
+// irradiance on a surface with normal n. graze (0..1) lifts surfaces lit at a low angle: rough ground seen from
+// beside the lamp scatters far more light back than a Lambert surface, which is what makes a lit road read.
+vec3 baHeadlight(vec3 wp, vec3 n, float graze) {
+  vec3 l; float b = baHeadBeam(wp, l);
+  float ndl = max(dot(n, l), 0.0);
+  return uHead * b * mix(ndl, pow(ndl, 0.4), graze);
+}
+vec3 baMoonlight(vec3 n) { return uMoonE * max(dot(n, uMoonDir), 0.0); }
+`;
 export const HEADLAMP_ADAPT = 0.25;      // cd/m2 the eye adapts to while the headlamp pool is in view
 export const CANOPY_SKY_BLOCK = 0.7;     // fraction of the sky hidden from a point under full crown cover
 export const CANOPY_TRANSMIT = 0.06;     // diffuse light under crowns, fraction of the horizontal direct sun (leaf transmission + scattering)
@@ -63,7 +115,12 @@ export function lighting(sky, mode, env = {}) {
   // at sRGB ~0.46 through this tone curve needs a key of ~0.13): sunlit straw and bare soil stay below the shoulder
   // of the curve (unchanged at twilight and night, ks < 0.7)
   const KEY = 0.2 * (0.25 + 0.75 * ks * ks * (3 - 2 * ks)) * (1 - 0.2 * smooth01((ks - 0.7) / 0.3));
-  const headOn = mode !== 'day' && sky.sunAlt < -4;
+  // headlights: on in the dark, faded out through civil twilight (the falling exposure dims them further)
+  const head = mode === 'day' ? 0 : smooth01((-sky.sunAlt - 2.5) / 2.5);
+  const headOn = head > 0;
+  // moonlight follows the night fill
+  const moon = mode === 'day' ? 0 : night;
+  const moonE = MOON_TINT.map(c => c * MOON_DIRECT_LUX * moon);
   // dark-adapted exposure (no lamp) vs. lamp-adapted: the lamp pool sets adaptation at night
   const darkExp = KEY / Math.max(Lscene, 0.006);
   const headFade = Math.min(1, Math.max(0, (-sky.sunAlt - 4) / 2));
@@ -73,5 +130,7 @@ export function lighting(sky, mode, env = {}) {
   const skyExposure = mode === 'day' ? exposure : Math.sqrt(exposure * darkExp);
   // local adaptation (postfx): by day only, contrast exponent 0.74 about the key
   const localAdapt = mode === 'day' ? 1 : 1 - 0.26 * smooth01((sky.sunAlt - 2) / 8);
-  return { exposure, skyExposure, key: KEY, localAdapt, twP, ambient, sunE, headOn, night, canopy, canopyFill, sunVis, dayF, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
+  // moonlit fill, added after the adaptation above so the exposure of lamps, sky and stars is as before
+  ambient = ambient.map((v, c) => v + MOON_TINT[c] * MOON_AMBIENT_LUX * moon);
+  return { exposure, skyExposure, key: KEY, localAdapt, twP, ambient, sunE, headOn, head, moonE, moonDir: MOON_DIR, moonSky: MOON_SKY.map(c => c * moon), night, canopy, canopyFill, sunVis, dayF, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
 }

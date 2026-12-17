@@ -11,6 +11,7 @@ uniform vec3 uSunDirW;
 uniform float uSkyScale;
 uniform float uExposure; uniform float uSkyExposure;
 uniform vec3 uNightSky;
+uniform vec3 uMoonSky; // styled moonlit sky (lighting.js MOON_SKY), zero by day
 uniform float uLightsOn;
 #ifndef PI
 #define PI 3.141592653589793
@@ -33,6 +34,7 @@ vec3 skyRadiance(vec3 dir) {
   vec3 L = texture(tSkyLUT, vec2(u, v)).rgb * uSkyScale;
   float s = max(0.02, sin(max(el, 0.0)));
   L += uNightSky * (1.0 + 1.6 * pow(1.0 - s, 3.0));
+  L += uMoonSky * (1.0 + 0.8 * pow(1.0 - s, 3.0));
   L += lightPollution(dir);
   return L;
 }
@@ -118,7 +120,7 @@ export class Sky {
     this.skyExp = { value: 1 };
     this.uniforms = {
       tSkyLUT: { value: this.lutTex }, tSkyLP: { value: this.lpTex }, uSunDirW: { value: new THREE.Vector3(0, 1, 0) },
-      uSkyScale: { value: 1 }, uExposure: { value: 1 }, uNightSky: { value: new THREE.Vector3() }, uLightsOn: { value: 1 },
+      uSkyScale: { value: 1 }, uExposure: { value: 1 }, uNightSky: { value: new THREE.Vector3() }, uMoonSky: { value: new THREE.Vector3() }, uLightsOn: { value: 1 },
     };
     const dome = new THREE.SphereGeometry(1, 48, 32);
     this.domeMat = new THREE.ShaderMaterial({

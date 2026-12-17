@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { SKY_GLSL } from '../engine/sky.js';
 import { TERRAIN_GLSL } from '../engine/terrain.js';
 import { SUNSHADOW_GLSL } from '../engine/sunshadow.js';
+import { NIGHTLIGHT_GLSL } from '../engine/lighting.js';
 import { llToWorld } from '../engine/geo.js';
 
 const VS = /* glsl */`
@@ -31,8 +32,7 @@ uniform float uCalm;      // 0 open Pacific swell .. 1 calm lake
 uniform float uDayF;
 uniform float uLevel;     // water surface height (m)
 uniform vec2 uBay;        // x of the Golden Gate (east of it: sheltered Bay), blend width
-uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead;
-float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
+${NIGHTLIGHT_GLSL}
 ${'${TERRAIN}'}
 ${SKY_GLSL}
 ${SUNSHADOW_GLSL}
@@ -91,15 +91,14 @@ void main(){
   float sunVis = baTerrainSun(vW, 0.0) * baCastShadow(vW, vec3(0.0, 1.0, 0.0));
   vec3 glint = uSunE * Fs * D / (4.0 * max(dot(N, V), 0.05)) * step(0.0, uSunDirW.y) * sunVis;
   // water body: deep blue-green offshore; shallows show a sandy/olive bottom tint (lakes: tannin brown-green)
-  vec3 Ein = (uSkyE * 0.6 + uSunE * max(uSunDirW.y, 0.0) * sunVis) / PI;
+  vec3 Ein = (uSkyE * 0.6 + uSunE * max(uSunDirW.y, 0.0) * sunVis + uMoonE * max(uMoonDir.y, 0.0)) / PI;
   vec3 deep = mix(vec3(0.010, 0.030, 0.040), vec3(0.012, 0.028, 0.022), uCalm);
   vec3 shallowC = mix(vec3(0.06, 0.09, 0.075), vec3(0.05, 0.06, 0.035), uCalm);
   vec3 body = mix(deep, shallowC, smoothstep(6.0, 0.3, depth) * uDayF) * Ein;
   // headlamp glint on nearby water
-  vec3 hl = uHeadPos - vW; float hd = length(hl); hl /= hd;
-  float spot = headProfile(dot(-hl, uHeadDir));
+  vec3 hl; float hb = baHeadBeam(vW, hl);
   vec3 Hh = normalize(hl + V);
-  body += uHead.rgb * spot * (pow(max(dot(N, Hh), 0.0), 80.0) * 2.0 + 0.02) / max(hd * hd, 1.0);
+  body += uHead * hb * (pow(max(dot(N, Hh), 0.0), 80.0) * 2.0 + 0.02);
   vec3 col = mix(body, refl, F) + glint;
   // surf zone (open coast only): breaking bands running onshore with the swell, foam lingering in the swash
   float surfZ = (1.0 - calm) * smoothstep(3.5, 0.6, depth) * smoothstep(-0.6, 0.2, depth) * uDayF;

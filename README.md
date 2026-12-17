@@ -251,12 +251,22 @@ sun as yellow-green diffuse light; cover comes from the blocks' canopy-cover gri
 *Exposure* is a function of scene illuminance with a perceptual key. The terrain-horizon sunlight and canopy cover
 are averaged along ±120 m of course; under canopy the eye meters a log-average of open ground and shade (weight
 0.85 × cover²). By day a local adaptation pass compresses luminance about the key (exponent 0.74; off at night and
-in twilight). While the headlamp is on (sun < −4°), adaptation is set by the lamp pool (650 cd). The sky and
+in twilight). While the headlights are on, adaptation is set by the lit ground (0.25 cd/m²). The sky and
 stars use a partially dark-adapted exposure so twilight and stars stay readable. The final pass desaturates dim
 tones (mesopic vision) at night and in twilight; bright lights keep their colour; then the ACES filmic tone curve, sRGB encoding and
-dither. The headlamp has a Gaussian beam profile (≈11° core plus spill), with no visible volumetric cone (clear air).
-*Artistic aid:* a 0.5 lux bluish night fill (about 2× full moonlight) keeps terrain silhouettes legible
-before dawn. It fades out through civil twilight (`src/engine/lighting.js`).
+dither.
+*Night look (styled on request, not measured):* before dawn the scene is lit as if by a full moon and the runner
+carries headlights like a car's low beams. The real moon that morning was a two-day-old crescent, below the horizon
+until after sunrise, and a real trail lamp lights a small pool, so both are deliberate departures from the "as it
+was" rule the rest of the lighting follows. The moonlight is a key light from the south-west (2.8 lux on a facing
+surface, no shadows, no disc in the sky) plus 1.2 lux of fill on top of the 0.5 lux night fill, and a faint blue lift
+of the sky: about ten times true full-moon light, because the exposure adapted to the headlights would show the real
+0.25 lux as black. The headlights are a fan about ±35° wide and ±17° tall with a brighter core on the axis, aimed 4°
+below the heading, falling off as r^−0.65 out to 220 m, so the ground far ahead is lit about as well as the ground a
+few steps away; there is no visible volumetric cone (clear air). The terrain, structure and water shaders evaluate the
+beam themselves, and three.js materials get the same pattern through a patched spot light, in both camera modes.
+Headlights fade out between a sun altitude of −5° and −2.5°, the moonlight between −8° and −2°
+(`src/engine/lighting.js`).
 
 *Quality* (`QUALITY` in `src/main.js`, `?quality=` or the settings, default medium):
 

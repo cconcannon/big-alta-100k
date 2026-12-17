@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { SKY_GLSL } from './sky.js';
 import { loadBlock } from './decode.js';
 import { SunShadow, SUNSHADOW_GLSL } from './sunshadow.js';
+import { NIGHTLIGHT_GLSL } from './lighting.js';
 
 const PATCH = 32;              // quads per patch side
 const ROOT = 262144;           // root node size (m), centred on the world origin
@@ -125,9 +126,7 @@ varying float vLod;
 uniform vec3 uCam;
 uniform vec3 uSunE;       // pre-exposed direct sun illuminance (rgb)
 uniform vec3 uSkyE;       // pre-exposed sky irradiance on a horizontal surface
-uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead; // rgb*I (pre-exposed cd), cosOuter in w
-uniform float uHeadInner;
-float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
+${NIGHTLIGHT_GLSL}
 uniform vec4 uLocalP[16]; uniform vec4 uLocalC[16]; // world pos + range; rgb*I (pre-exposed cd)
 uniform float uHaze;      // extinction (1/m) at sea level
 uniform float uTime;
@@ -186,7 +185,7 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path, out ve
     nrm = mix(nrm, vec3(m4.r * 2.0 - 1.0, m4.b, m4.g * 2.0 - 1.0), w);
   }
   nrm = normalize(nrm);
-  float kA = smoothstep(-0.0785, -0.0523, uSunDirW.y);
+  float kA = 1.0; // at night too: the headlights light pale ground as brightly as the day does
   albedo = albedoKnee(srgbToLinear(albedo) * 0.8, kA); // NAIP is brighter than true surface albedo
   albM = albM.r < 0.0 ? albedo : albedoKnee(srgbToLinear(albM) * 0.8, kA);
 }
@@ -376,11 +375,9 @@ void main() {
   float skyV = baSkyVis(p);
   E += (uSkyE * (0.55 + 0.45 * n.y) * skyV + uGroundE * (0.5 - 0.5 * n.y + 0.5 * (1.0 - skyV))) * canopyAO;
   E += uCanopyFill * canopyW * baTerrainSun(vWorld, 20.0);
-  // headlamp
-  vec3 hl = uHeadPos - vWorld; float hd = length(hl); hl /= hd;
-  float cosA = dot(-hl, uHeadDir);
-  float spot = headProfile(cosA);
-  E += uHead.rgb * spot * max(dot(n, hl), 0.0) / (hd * hd + 1.5);
+  // night: moonlight (crowns shade the ground under them) and the runner's headlights
+  E += baMoonlight(n) * canopyAO;
+  E += baHeadlight(vWorld, n, 1.0);
   for (int i = 0; i < 16; i++) {
     vec4 lp = uLocalP[i]; if (lp.w <= 0.0) continue;
     vec3 l = lp.xyz - vWorld; float d2 = dot(l, l);
@@ -539,7 +536,8 @@ export class Terrain {
       uBand: { value: new THREE.Vector2(160, 2200) },
       uCam: { value: new THREE.Vector3() }, uR0: { value: this.R0 },
       uSunE: { value: new THREE.Vector3() }, uSkyE: { value: new THREE.Vector3() },
-      uHeadPos: { value: new THREE.Vector3() }, uHeadDir: { value: new THREE.Vector3(0, -1, 0) }, uHead: { value: new THREE.Vector4(0, 0, 0, 0.9) }, uHeadInner: { value: 0.97 },
+      uHeadPos: { value: new THREE.Vector3() }, uHeadDir: { value: new THREE.Vector3(0, -1, 0) }, uHead: { value: new THREE.Vector3() },
+      uMoonE: { value: new THREE.Vector3() }, uMoonDir: { value: new THREE.Vector3(0, 1, 0) },
       uLocalP: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, uLocalC: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) },
       uHaze: { value: 1.3e-4 }, uTime: { value: 0 }, uDetail: { value: 1 }, uDetailR: { value: 140 },
       uGroundE: { value: new THREE.Vector3() }, uCanopyNear: { value: 0 }, uCanopyFill: { value: new THREE.Vector3() }, uDayF: { value: 0 },
