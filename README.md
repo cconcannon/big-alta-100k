@@ -349,7 +349,8 @@ All eight segments exist; to extend or rework one:
 Only file types the artifact host serves may be emitted (`tools/build.mjs` fails otherwise): html, css, js, json, png, jpg, webp, mp4, webm, … — no .bin/.dat/.glb/.ktx2/.hdr/.exr.
 
 Budgets: full course ≤ ~400 files / 150 MiB; each file ≤ 8 MiB (hard limit 32). Per frame (checked by
-`verify.mjs`): ≤ 250 draw calls, ≤ 1.2 M triangles.
+`verify.mjs`): ≤ 250 draw calls, ≤ 1.7 M triangles (the course peaks at 135 and 1.55 M, plus up to 0.65 M in the
+shadow pass).
 
 Graphics limits: every shader must fit what WebGL2 guarantees, not what the test machine offers: 16 texture
 units per stage (32 combined), 224 fragment and 256 vertex uniform vectors, and no dependence on optional

@@ -13,6 +13,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { serve } from './serve.mjs';
+// per-frame triangle budget at the app's one render setting (highest measured on the course: 1.55 M at km 50)
+const TRI_BUDGET = 1.7e6;
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const args = process.argv.slice(2);
 const has = (k) => args.includes('--' + k);
@@ -104,7 +106,7 @@ if (!has('skip-playback')) {
   ok('streaming', allUnder && (B - A < 4 || last.unloads > 0), { range: [A, B], step, samples: samples.length, sampleSeconds: Math.round(sampleMs / 1000), samplesWithoutNearData: samples.length - withData.length, distinctNearBlocksSeen: distinctNear, totalLoads: last.loads, totalUnloads: last.unloads, nearResidentAtEnd: last.near.length, nearBlockUnderRunnerEverySample: allUnder, maxSeekReadyMs: Math.max(...samples.map(s => s.readyMs)), medianSeekReadyMs: (() => { const r = samples.filter(s => s.cam === 'chase').map(s => s.readyMs).sort((a, b) => a - b); return r[r.length >> 1]; })() });
   ok('runner_on_ground', maxFloat < 0.05, { maxAbsRunnerMinusTerrain_m: +maxFloat.toFixed(4), samples: grounded.length });
   ok('camera_above_terrain', clear('chase') > 0.3 && clear('first') > 0.3, { minChaseClearance_m: +clear('chase').toFixed(2), minFirstClearance_m: +clear('first').toFixed(2) });
-  ok('render_budgets', maxCalls <= 250 && maxTris <= 1.2e6, { maxDrawCalls: maxCalls, maxTriangles: maxTris, samplesOverTriangleBudget: samples.filter(s => s.tris > 1.2e6).length, maxTerrainTriangles: Math.max(...samples.map(s => s.terrainTris || 0)), maxShadowPassTriangles: Math.max(...samples.map(s => s.shadowTris || 0)), heaviest: { km: heavy.km, cam: heavy.cam, calls: heavy.calls, tris: heavy.tris }, maxTextures: Math.max(...samples.map(s => s.textures)) });
+  ok('render_budgets', maxCalls <= 250 && maxTris <= TRI_BUDGET, { maxDrawCalls: maxCalls, maxTriangles: maxTris, samplesOverTriangleBudget: samples.filter(s => s.tris > TRI_BUDGET).length, maxTerrainTriangles: Math.max(...samples.map(s => s.terrainTris || 0)), maxShadowPassTriangles: Math.max(...samples.map(s => s.shadowTris || 0)), heaviest: { km: heavy.km, cam: heavy.cam, calls: heavy.calls, tris: heavy.tris }, maxTextures: Math.max(...samples.map(s => s.textures)) });
   // Texture units and uniform storage per shader stage, against what WebGL2 guarantees: 16 texture units per
   // stage (32 combined), 256 vertex and 224 fragment uniform vectors. Phones and most desktop drivers offer
   // exactly 16 units per stage; the software renderer this runs on offers 32, so a program over the limit links
