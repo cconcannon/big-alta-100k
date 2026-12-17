@@ -79,8 +79,9 @@ LIDAR_PROJECTS = [
 LIDAR_BASE = "https://prd-tnm.s3.amazonaws.com/StagedProducts/Elevation/1m/Projects/{p}/TIFF/{f}"
 
 
-def lidar_paths(x0, z0, x1, z1):
-    """Lidar tiles touching the world box, by priority (missing tiles are skipped and remembered)."""
+def lidar_paths(x0, z0, x1, z1, fetch=True):
+    """Lidar tiles touching the world box, by priority (missing tiles are skipped and remembered).
+    fetch=False: only tiles already in the cache (no downloads)."""
     E0_, E1_ = x0 + E0, x1 + E0
     Ns, Nn = N0 - z1, N0 - z0
     neg = SRC / "lidar_missing.json"
@@ -91,6 +92,10 @@ def lidar_paths(x0, z0, x1, z1):
             for ty in range(int(Ns // 10000) + 1, int(Nn // 10000) + 2):
                 f = pat.format(t=f"x{tx}y{ty}")
                 if f in missing:
+                    continue
+                if not fetch:
+                    if (SRC / f).exists():
+                        out.append(SRC / f)
                     continue
                 p = download(LIDAR_BASE.format(p=proj, f=f), f)
                 if p is None:
@@ -117,7 +122,7 @@ def _bounds_world(path):
     return l - E0, N0 - t, r - E0, N0 - b
 
 
-def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, return_mask=False):
+def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, return_mask=False, lidar_fetch=True):
     """Best-available bare-earth elevation on a world grid (pixel centres).
     1 m lidar (if present) over 10 m seamless DEM, with a feathered blend at the lidar edge."""
     h = np.full((nz, nx), np.nan, np.float32)
@@ -131,7 +136,7 @@ def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, return_mask=False):
     if use_lidar:
         lid = np.full_like(h, np.nan)
         res = (x1 - x0) / nx
-        for p in lidar_paths(x0, z0, x1, z1):
+        for p in lidar_paths(x0, z0, x1, z1, fetch=lidar_fetch):
             bx0, bz0, bx1, bz1 = _bounds_world(p)
             if bx1 < x0 or bx0 > x1 or bz1 < z0 or bz0 > z1:
                 continue

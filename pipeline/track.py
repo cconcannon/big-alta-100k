@@ -440,7 +440,7 @@ def build_course():
                         seg_cls=np.array([lines[s]["cls"] if s >= 0 else "" for s in seg]),
                         seg_name=np.array([lines[s]["name"] or "" if s >= 0 else "" for s in seg]),
                         seg_id=np.array([lines[s]["id"] if s >= 0 else "" for s in seg]))
-    log(f"course.json: {len(d)} nodes, {len(spans)} elevation spans, matched {matched.mean()*100:.1f}%")
+    log(f"course.json: {len(d)} nodes, {len(spans)} elevation spans, matched {(seg >= 0).mean()*100:.1f}% (after map-line checks)")
     return dict(d=d, x=fx, z=fz, y=y, surf=surf, raw=(px, pz))
 
 

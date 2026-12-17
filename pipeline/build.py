@@ -129,7 +129,7 @@ def main():
         for ix, iz in mb:
             nm = block_name("mid", ix, iz)
             terrain.build_mid(ix, iz, stale(f"{nm}.h.png", f"{nm}.c.jpg"))
-            lights.build_lights(ix, iz, a.force)   # lights depend on Overture roads and mid heights only
+            lights.build_lights(ix, iz, a.force or (since is not None and stale(f"{nm}.lights.json")))
     if a.stage in ("all", "near"):
         for k, (ix, iz) in enumerate(nb):
             if k % sn != si:

@@ -103,7 +103,7 @@ def lake_level(fid, gw):
         return _LAKE_LEVELS[fid]
     bx0, bz0, bx1, bz1 = gw.bounds
     nx = int(min(1500, max(4, (bx1 - bx0) / 4))); nz = int(min(1500, max(4, (bz1 - bz0) / 4)))
-    hh = dem_grid(bx0, bz0, bx1, bz1, nx, nz)
+    hh = dem_grid(bx0, bz0, bx1, bz1, nx, nz, use_lidar=False)   # 3DEP 10 m is hydro-flattened too; no lidar downloads, cache-independent
     r = rasterize_world([(gw, 1)], bx0, bz0, bx1, bz1, nx, nz).astype(bool)
     vals = hh[r & ~np.isnan(hh)]
     lv = max(float(np.percentile(vals, 30)), SEA_LEVEL) if vals.size else SEA_LEVEL
