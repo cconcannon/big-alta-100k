@@ -27,12 +27,12 @@ void main(){
   float omega = pow(uPx * 1.5, 2.0);
   float E = I / max(d * d, 25.0) * exp(-uHaze * d * 0.9);
   float L = E / omega;
-  if (refl > 0.5) L *= 0.06 * (0.6 + 0.4 * sin(uTime * 1.7 + la.z * 40.0 + P.x * 0.05));
+  if (refl > 0.5) L *= 0.03 * (0.6 + 0.4 * sin(uTime * 1.7 + la.z * 40.0 + P.x * 0.05));
   vC = col * L * uExposure;
   float b = max(vC.r, max(vC.g, vC.b));
-  float sz = clamp(1.5 + log2(1.0 + b) * 0.65, 1.5, 7.0) * la.w;
+  float sz = clamp(1.2 + log2(1.0 + b) * 0.35, 1.2, 3.2) * la.w;
   vC /= max(1.0, sz * sz / 2.25);
-  vC *= min(1.0, 12.0 / max(1e-6, max(vC.r, max(vC.g, vC.b)))); // limit bloom halo size
+  vC *= min(1.0, 3.0 / max(1e-6, max(vC.r, max(vC.g, vC.b)))); // limit bloom halo size
   vR = refl;
   gl_PointSize = sz * (refl > 0.5 ? 1.6 : 1.0);
   if (I <= 0.0) gl_PointSize = 0.0;
@@ -47,7 +47,7 @@ void main(){
   #include <logdepthbuf_fragment>
   vec2 q = gl_PointCoord * 2.0 - 1.0;
   if (vR > 0.5) q.x *= 3.0; // reflections: vertical streaks
-  float a = exp(-dot(q, q) * 2.5);
+  float a = exp(-dot(q, q) * 4.0);
   gl_FragColor = vec4(vC * a * 1.6, 1.0);
 }`;
 
@@ -56,6 +56,15 @@ export function makeLightMaterial(uniforms, reflect) {
     uniforms: { ...uniforms, uReflect: { value: reflect ? 1 : 0 } },
     vertexShader: VS, fragmentShader: FS, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   });
+}
+
+/** {n, b64} -> Int16Array of n quads (little-endian) */
+export function decodeLights(j) {
+  const s = atob(j.b64), u8 = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) u8[i] = s.charCodeAt(i);
+  const dv = new DataView(u8.buffer), a = new Int16Array(j.n * 4);
+  for (let i = 0; i < a.length; i++) a[i] = dv.getInt16(i * 2, true);
+  return a;
 }
 
 /** Build a Points object from arrays: pos [x,y,z]*, attr [cd, warmth, seed, size]* */
@@ -83,15 +92,15 @@ export class CityLights {
     for (const b of man.mid.blocks) {
       if (!b.lights) continue;
       let buf;
-      try { const r = await fetch(`data/terrain/${b.name}.lights.bin`); if (!r.ok) continue; buf = await r.arrayBuffer(); } catch (e) { continue; }
-      const a = new Int16Array(buf);
+      try { const r = await fetch(`data/terrain/${b.name}.lights.json`); if (!r.ok) continue; buf = decodeLights(await r.json()); } catch (e) { continue; }
+      const a = buf;
       const cx = (b.ix + 0.5) * size, cz = (b.iz + 0.5) * size;
       for (let i = 0; i < a.length; i += 4) {
         const x = cx + a[i] / 2, z = cz + a[i + 1] / 2, y = a[i + 2] / 4;
         const at = a[i + 3] & 0xffff, inten = at & 255, warm = (at >> 8) / 255;
         pos.push(x, y, z);
         // street light: ~ 8000 lm LED cobra-head -> ~1500 cd towards the horizon at grazing angles
-        attr.push(inten / 255 * 1800, warm, ((pos.length / 3) * 0.61803398875) % 1, 1);
+        attr.push(inten / 255 * 450, warm, ((pos.length / 3) * 0.61803398875) % 1, 1);
         const key = `${Math.round(x / 1500)},${Math.round(z / 1500)}`;
         let c = cells.get(key); if (!c) { c = { x: 0, z: 0, w: 0, r: 0, g: 0, b: 0, n: 0 }; cells.set(key, c); }
         c.x += x; c.z += z; c.n++; c.w += inten; c.r += 1 - warm * 0.0; c.g += 0.93 - warm * 0.3; c.b += 0.82 - warm * 0.55;

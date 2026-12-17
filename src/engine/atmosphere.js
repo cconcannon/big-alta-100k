@@ -8,8 +8,8 @@ export const RE = 6360e3, RA = 6460e3;
 export const E_SUN = 128000;
 const BR = [7.0e-6, 13.558e-6, 33.1e-6], HR = 8000; // red channel evaluated at ~640 nm (sRGB red primary)
 const BM_S = 3.996e-6, BM_E = 4.40e-6, HM = 1200, G = 0.78;
-const BO = [1.5e-6 * 1.5, 1.881e-6 * 1.5, 0.085e-6 * 1.5]; // ozone (x1.5 for the late-March column over N. California)
-export const MSP = { factor: 0.35, shift: 0.035 }; // multiple-scattering strength and its spread past the terminator (rad)
+const BO = [2.6e-6 * 1.5, 1.881e-6 * 1.5, 0.085e-6 * 1.5]; // ozone: red channel at ~610 nm (Chappuis band); (x1.5 for the late-March column over N. California)
+export const MSP = { factor: 0.35, shift: 0.035, iso: 1.0 }; // multiple-scattering strength and its spread past the terminator (rad)
 export const LUT_W = 64, LUT_H = 48;
 
 function ozone(h) { return Math.max(0, 1 - Math.abs(h - 25000) / 15000); }
@@ -59,6 +59,8 @@ function transmittance(h, mu, out) {
 
 let lastHaze = -1;
 /** Sky radiance LUT in cd/m2. u = sqrt(phi/pi) (phi = azimuth from sun), v = 0.5 + 0.5*sign(el)*sqrt(|el|/(pi/2)). */
+const ISO = new Float32Array(LUT_W * LUT_H * 4), BASEBUF = new Float32Array(LUT_W * LUT_H * 4);
+function BASE(out, i, it) { if (it === 0) BASEBUF[i] = out[i]; return BASEBUF[i]; }
 export function computeSkyLUT(sunEl, hObs, haze = 1.6, out = new Float32Array(LUT_W * LUT_H * 4)) {
   if (haze !== lastHaze || !TT) { buildTransmittance(haze); lastHaze = haze; }
   const r0 = RE + Math.max(1, hObs);
@@ -79,7 +81,7 @@ export function computeSkyLUT(sunEl, hObs, haze = 1.6, out = new Float32Array(LU
       const gnd = intersectSphere(0, r0, 0, dx, dy, dz, RE);
       if (gnd && gnd[0] > 0) L = Math.min(L, gnd[0]);
       L = Math.min(L, 600e3);
-      let oR = 0, oM = 0, oO = 0; const acc = [0, 0, 0];
+      let oR = 0, oM = 0, oO = 0; const acc = [0, 0, 0], accI = [0, 0, 0];
       let tPrev = 0;
       for (let k = 0; k < N; k++) {
         const t = ((k + 0.5) / N) ** 2 * L, dt = (((k + 1) / N) ** 2 - (k / N) ** 2) * L;
@@ -98,11 +100,21 @@ export function computeSkyLUT(sunEl, hObs, haze = 1.6, out = new Float32Array(LU
           const single = Ts[c] * (scatR * pR + scatM * pM);
           const ms = Tm[c] * (scatR + scatM) * MSP.factor / (4 * Math.PI) * (0.35 + 0.65 * Math.max(0, muM));
           acc[c] += tv * (single + ms) * dt;
+          accI[c] += tv * (scatR + scatM) * dt;
         }
       }
       const o = (iy * LUT_W + ix) * 4;
       out[o] = acc[0] * E_SUN; out[o + 1] = acc[1] * E_SUN; out[o + 2] = acc[2] * E_SUN; out[o + 3] = 1;
+      ISO[o] = accI[0]; ISO[o + 1] = accI[1]; ISO[o + 2] = accI[2];
     }
+  }
+  // skylight fill (second scattering order of the sky itself): every air parcel along the view ray is lit by
+  // roughly the observer's sky irradiance, isotropically. This fills the Earth's shadow with blue-grey light.
+  // (by day the single+multiple scattering terms already carry this light; fade the fill in below +4 deg)
+  const sd = sunEl * 180 / Math.PI, wIso = MSP.iso * Math.min(1, Math.max(0, (4 - sd) / 6)) ** 2 * (3 - 2 * Math.min(1, Math.max(0, (4 - sd) / 6)));
+  for (let it = 0; it < 2; it++) {
+    const E = integrateLUT(out).up;
+    for (let i = 0; i < LUT_W * LUT_H * 4; i += 4) for (let c = 0; c < 3; c++) out[i + c] = BASE(out, i + c, it) + ISO[i + c] * E[c] / (2 * Math.PI) * wIso;
   }
   return out;
 }

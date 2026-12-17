@@ -1,5 +1,6 @@
 """Night lights derived from real geography: street lights sampled along Overture roads,
-grouped per mid block -> data/out/terrain/mid_<ix>_<iz>.lights.bin
+grouped per mid block -> data/out/terrain/mid_<ix>_<iz>.lights.json
+({"n": count, "b64": base64 of little-endian Int16 quads [x*2, z*2 (block-centre relative), y*4, intensity | warmth<<8]})
 
 Binary layout: Int16 quads [x, z, y, attr] per light (little endian)
   x, z: metres*2 relative to the block centre; y: metres*4 (absolute)
@@ -28,8 +29,14 @@ DARK_ZONES = [  # world-frame boxes where Overture roads exist but are unlit at 
 
 def build_lights(ix, iz, force=False):
     name = block_name("mid", ix, iz)
-    fp = TDIR / f"{name}.lights.bin"
-    if fp.exists() and not force:
+    fp = TDIR / f"{name}.lights.json"
+    old = TDIR / f"{name}.lights.bin"
+    if old.exists() and not fp.exists() and not force:   # migrate earlier binary output (byte-identical payload)
+        raw = old.read_bytes(); write_lights(fp, raw); old.unlink()
+        if not raw: (CACHE / "lights_empty").mkdir(parents=True, exist_ok=True); (CACHE / "lights_empty" / name).write_text("0")
+        return
+    empty = CACHE / "lights_empty" / name   # marker: block has no lights (no output file is written)
+    if (fp.exists() or empty.exists()) and not force:
         return
     x0, z0, x1, z1 = block_bounds(MID_BLOCK, ix, iz)
     cx, cz = (x0 + x1) / 2, (z0 + z1) / 2
@@ -79,5 +86,16 @@ def build_lights(ix, iz, force=False):
     attr = arr[:, 3].astype(np.uint16).view(np.int16)
     a16 = np.stack([arr[:, 0], arr[:, 1], arr[:, 2]], 1).astype(np.int16)
     a16 = np.concatenate([a16, attr[:, None]], 1)
-    fp.write_bytes(a16.astype("<i2").tobytes())
-    log(f"lights {name}: {len(a16)} lights ({fp.stat().st_size/1e6:.2f} MB)")
+    write_lights(fp, a16.astype("<i2").tobytes())
+    if not len(a16): empty.parent.mkdir(parents=True, exist_ok=True); empty.write_text("0")
+    log(f"lights {name}: {len(a16)} lights ({(fp.stat().st_size if fp.exists() else 0)/1e6:.2f} MB)")
+
+
+def write_lights(fp, raw):
+    """JSON + base64 container (the artifact host only serves a fixed set of file types; no .bin)."""
+    import base64
+    n = len(raw) // 8
+    if n == 0:
+        if fp.exists(): fp.unlink()
+        return
+    write_json(fp, {"n": n, "b64": base64.b64encode(raw).decode("ascii")})

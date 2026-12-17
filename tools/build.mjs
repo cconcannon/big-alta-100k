@@ -20,11 +20,18 @@ copy(path.join(out, 'course.json'), path.join(dist, 'data/course.json'));
 copy(path.join(out, 'stars.json'), path.join(dist, 'data/stars.json'));
 const T = (f) => copy(path.join(out, 'terrain', f), path.join(dist, 'data/terrain', f));
 T('far.h.png'); T('far.c.jpg');
-for (const b of man.mid.blocks) { T(`${b.name}.h.png`); T(`${b.name}.c.jpg`); if (b.lights) T(`${b.name}.lights.bin`); }
+for (const b of man.mid.blocks) { T(`${b.name}.h.png`); T(`${b.name}.c.jpg`); if (b.lights) T(`${b.name}.lights.json`); }
 for (const b of man.near.blocks) { T(`${b.name}.h.png`); T(`${b.name}.c.jpg`); T(`${b.name}.m.png`); if (b.f) T(`${b.name}.f.json`); }
 for (const f of man.landmarks || []) copy(path.join(out, 'landmarks', f), path.join(dist, 'data/landmarks', f));
+// only file types the artifact host serves
+const SERVED = new Set(['html','htm','css','js','mjs','cjs','json','geojson','map','md','txt','csv','xml','webmanifest','wasm','png','jpg','jpeg','webp','avif','gif','svg','ico','ttf','otf','woff','woff2','mp3','mp4','ogg','wav','webm','pdf']);
 // report
 let files = 0, bytes = 0;
 const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else { files++; bytes += fs.statSync(p).size; } } };
 walk(dist);
+const hist = {}; const bad = [];
+const walk2 = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk2(p); else { const x = e.name.split('.').pop().toLowerCase(); hist[x] = (hist[x] || 0) + 1; if (!SERVED.has(x)) bad.push(p); } } };
+walk2(dist);
+console.log('extensions:', JSON.stringify(hist));
+if (bad.length) { console.error('unservable file types:', bad); process.exit(1); }
 console.log(`dist: ${files} files, ${(bytes / 1048576).toFixed(1)} MiB`);

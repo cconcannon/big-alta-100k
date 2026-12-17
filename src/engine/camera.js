@@ -81,14 +81,17 @@ export class CameraRig {
           if (this.terrain.heightAt(q.x, q.z) + 0.4 > q.y) { blocked = true; break; }
         }
         if (!blocked) break;
-        // lift the orbit elevation first, then shorten
-        dir.y += 0.12; dir.normalize();
-        if (iter > 2) R *= 0.8;
+        // pull in first (keeps the horizon in frame), then lift the orbit elevation
+        if (iter < 3) R *= 0.82; else { dir.y += 0.1; dir.normalize(); }
       }
       cam.position.copy(target).addScaledVector(dir, R);
       this._clearGround(cam.position, 0.8);
       cam.up.copy(UP);
-      cam.lookAt(target);
+      // look a little ahead of the runner so steep ground does not tilt the view down into the slope
+      const look = target.clone(); look.addScaledVector(new THREE.Vector3(hx, 0, hz), 4.0); look.y = Math.max(look.y, runnerY + 1.3);
+      const fwdY = (look.y - cam.position.y) / Math.max(0.1, Math.hypot(look.x - cam.position.x, look.z - cam.position.z));
+      if (fwdY < -0.3) look.y = cam.position.y - 0.3 * Math.hypot(look.x - cam.position.x, look.z - cam.position.z);
+      cam.lookAt(this.yaw === 0 ? look : target);
     }
     cam.updateMatrixWorld();
     return f;

@@ -126,6 +126,7 @@ uniform vec3 uSunE;       // pre-exposed direct sun illuminance (rgb)
 uniform vec3 uSkyE;       // pre-exposed sky irradiance on a horizontal surface
 uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead; // rgb*I (pre-exposed cd), cosOuter in w
 uniform float uHeadInner;
+float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
 uniform vec4 uLocalP[16]; uniform vec4 uLocalC[16]; // world pos + range; rgb*I (pre-exposed cd)
 uniform float uHaze;      // extinction (1/m) at sea level
 uniform float uTime;
@@ -163,7 +164,7 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path) {
     nrm = mix(nrm, vec3(m4.r * 2.0 - 1.0, m4.b, m4.g * 2.0 - 1.0), w);
   }
   nrm = normalize(nrm);
-  albedo = srgbToLinear(albedo);
+  albedo = srgbToLinear(albedo) * 0.8; // NAIP is brighter than true surface albedo
 }
 
 void main() {
@@ -183,8 +184,14 @@ void main() {
     vec3 grass = alb * (0.72 + 0.5 * n1) * (0.85 + 0.3 * n3);
     grass = mix(grass, grass * vec3(0.8, 1.08, 0.75), green * n2 * 0.6);
     // wildflowers (March): sparse yellow/white dots on green slopes
-    float fl = step(0.985, hash12(floor(p * 3.0))) * green * step(0.5, n1);
-    grass = mix(grass, vec3(0.55, 0.48, 0.12), fl * 0.7);
+    // tiny 3-5 cm blooms (California poppy orange / goldfields yellow / white), in drifts, only close up
+    vec2 fq = p * 18.0; vec2 fc = floor(fq);
+    float fh = hash12(fc);
+    float fdot = smoothstep(0.32, 0.12, length(fract(fq) - 0.5 + (vec2(hash12(fc + 7.1), hash12(fc + 3.3)) - 0.5) * 0.3));
+    float drift = smoothstep(0.62, 0.78, fbm(p * 0.35 + 11.0));
+    float fl = step(0.9, fh) * fdot * drift * green * smoothstep(22.0, 6.0, dist);
+    vec3 fcol = fh > 0.97 ? vec3(0.62, 0.22, 0.03) : (fh > 0.94 ? vec3(0.60, 0.52, 0.08) : vec3(0.6, 0.6, 0.55));
+    grass = mix(grass, fcol, fl);
     // trail / road surface
     float pave = smoothstep(0.16, 0.06, sat) * smoothstep(0.05, 0.12, lum);
     vec3 dirt = vec3(0.30, 0.24, 0.17) * (0.75 + 0.45 * n1) * (0.8 + 0.4 * n3);
@@ -211,8 +218,8 @@ void main() {
   // headlamp
   vec3 hl = uHeadPos - vWorld; float hd = length(hl); hl /= hd;
   float cosA = dot(-hl, uHeadDir);
-  float spot = smoothstep(uHead.w, uHeadInner, cosA);
-  E += uHead.rgb * spot * max(dot(n, hl), 0.0) / max(hd * hd, 0.25);
+  float spot = headProfile(cosA);
+  E += uHead.rgb * spot * max(dot(n, hl), 0.0) / (hd * hd + 1.5);
   for (int i = 0; i < 16; i++) {
     vec4 lp = uLocalP[i]; if (lp.w <= 0.0) continue;
     vec3 l = lp.xyz - vWorld; float d2 = dot(l, l);

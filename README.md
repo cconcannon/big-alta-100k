@@ -90,12 +90,12 @@ override spans (`pipeline/overrides.py`) handle bridges, decks and tunnels; insi
 follows the span profile, elsewhere `heightAt`.
 
 **Light.** Physical units throughout: the sun in lux, the sky in cd/m² from a CPU single-scattering
-atmosphere (Rayleigh, Mie, ozone, Earth shadow) with a multiple-scattering term. It is computed into a
+atmosphere (Rayleigh, Mie, ozone with the Chappuis band in the red channel, Earth shadow) with a multiple-scattering term and a twilight skylight fill (each air parcel lit isotropically by the sky irradiance, which gives the blue Earth-shadow band and the Belt of Venus). It is computed into a
 64×48 LUT, quantised to 0.05° of sun altitude so results are deterministic. Stars come from the
 Yale Bright Star catalogue (V ≤ 6, 5080 stars), with extinction and blackbody colour, rotated by local
 sidereal time and precession. Exposure is a function of scene illuminance with a perceptual key.
 While the headlamp is on (sun < −4°), adaptation is set by the lamp pool (650 cd). The sky and
-stars use a partially dark-adapted exposure so twilight and stars stay readable.
+stars use a partially dark-adapted exposure so twilight and stars stay readable. The final pass desaturates dim tones (mesopic vision) at night and in twilight; bright lights keep their colour. The headlamp has a Gaussian beam profile (≈11° core plus spill), with no visible volumetric cone (clear air).
 *Artistic aid:* a 0.5 lux bluish night fill (about 2× full moonlight) keeps terrain silhouettes legible
 before dawn. It fades out through civil twilight (`src/engine/lighting.js`).
 
@@ -121,7 +121,7 @@ The ghost bridge in NAIP is masked and inpainted on land, swept east by 0.6 m pe
 | `course.json` | track every 2 m (x,z dm, y cm; delta-encoded), surface string, trail names, spans, 1 Hz streams (dist, hr, cad, vel, grade, moving) |
 | `stars.json` | `[ra°, dec°, V, B−V-derived K]` |
 | `terrain/far.{h.png,c.jpg}` | one 163.84 km block at 160 m |
-| `terrain/mid_X_Z.{h.png,c.jpg,lights.bin}` | 16.384 km blocks, 513² heights at 32 m, 2048² colour; Int16 light quads |
+| `terrain/mid_X_Z.{h.png,c.jpg,lights.json}` | 16.384 km blocks, 513² heights at 32 m, 2048² colour; street lights as `{n, b64}` = base64 little-endian Int16 quads `[x·2, z·2 (block-centre relative), y·4, intensity \| warmth<<8]` (manifest `lights` = count, 0 = no file) |
 | `terrain/near_X_Z.{h.png,c.jpg,m.png,f.json}` | 2.048 km blocks, 1025² heights at 2 m, 2048² colour at 1 m, path mask, features |
 | `landmarks/*.json` | per-landmark data (e.g. SF skyline footprints) |
 
@@ -144,6 +144,8 @@ built once and reused by every range that needs it.
    * Reuse `shared/` pieces: `structMaterial` for lit or floodlit structures, `buildBuildings`,
      `beacon`/`pattern` for navigation lights, `Water.addPolygon`, `lightPoints`.
 4. Register it in `src/segments/index.js` and run `npm run build && node tools/shots.mjs --only <name>`.
+
+Only file types the artifact host serves may be emitted (`tools/build.mjs` fails otherwise): html, css, js, json, png, jpg, webp, mp4, webm, … — no .bin/.dat/.glb/.ktx2/.hdr/.exr.
 
 Budgets: full course ≤ ~400 files / 150 MiB; per segment ≤ 200 files / 45 MiB; each file ≤ 8 MiB
 (hard limit 32). Per frame: ≤ 250 draw calls, ≤ 1.2 M triangles.

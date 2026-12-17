@@ -184,13 +184,13 @@ export function buildBridge(ctx) {
   }
   // ---- night lights: roadway lamps, aviation beacons, traffic
   const lp = [], la = [];
-  for (let s = -700; s <= 2000; s += 50) for (const sx of [-1, 1]) { const p = F.P(s + (sx > 0 ? 25 : 0), sx * (half + 0.5), deckY(s) + 9); lp.push(p.x, p.y, p.z); la.push(2600, 0.75, (s * 0.013) % 1, 1.1); }
+  for (let s = -700; s <= 2000; s += 50) for (const sx of [-1, 1]) { const p = F.P(s + (sx > 0 ? 25 : 0), sx * (half + 0.5), deckY(s) + 9); lp.push(p.x, p.y, p.z); la.push(700, 0.75, (s * 0.013) % 1, 1.0); }
   const roadLights = lightPoints(lp, la, makeLightMaterial(ctx.app.city.uniforms, false));
   const roadRefl = lightPoints(lp, la, makeLightMaterial(ctx.app.city.uniforms, true));
   group.add(roadLights, roadRefl);
   // aviation obstruction lights (steady red) on the tower tops and saddle housings
   const ap = [], aa = [];
-  for (const s of [0, 1280]) for (const sx of [-1, 1]) for (const dz of [-4, 4]) { const p = F.P(s + dz, sx * GGB.cableSpacing / 2, 231); ap.push(p.x, p.y, p.z); aa.push(4000, 1, 0.5, 1.3); }
+  for (const s of [0, 1280]) for (const sx of [-1, 1]) for (const dz of [-4, 4]) { const p = F.P(s + dz, sx * GGB.cableSpacing / 2, 231); ap.push(p.x, p.y, p.z); aa.push(1200, 1, 0.5, 1.0); }
   const avMat = makeLightMaterial(ctx.app.city.uniforms, false);
   avMat.vertexShader = avMat.vertexShader.replace('vec3 col = mix(vec3(1.0, 0.93, 0.82), vec3(1.0, 0.62, 0.26), la.y);', 'vec3 col = vec3(1.0, 0.06, 0.03);');
   const av = lightPoints(ap, aa, avMat);
@@ -239,9 +239,9 @@ function buildTraffic(ctx, F) {
         float L2 = (vis * uOn) / max(d*d, 25.0) * exp(-uHaze*d) / pow(uPx*1.5, 2.0);
         vC = col * L2 * uExposure;
         float b = max(vC.r, max(vC.g, vC.b));
-        float sz = clamp(1.4 + log2(1.0 + b) * 0.6, 1.4, 6.0);
+        float sz = clamp(1.2 + log2(1.0 + b) * 0.35, 1.2, 3.0);
         vC /= max(1.0, sz*sz/2.0);
-        vC *= min(1.0, 12.0 / max(1e-6, max(vC.r, max(vC.g, vC.b))));
+        vC *= min(1.0, 3.0 / max(1e-6, max(vC.r, max(vC.g, vC.b))));
         gl_PointSize = vis > 0.01 ? sz : 0.0;
         if (s > 1990.0 || s < -690.0) gl_PointSize = 0.0;
         gl_Position = projectionMatrix * viewMatrix * vec4(P, 1.0);

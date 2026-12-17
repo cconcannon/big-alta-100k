@@ -92,7 +92,7 @@ export function buildSkyline(ctx) {
   fetch('./data/landmarks/skyline_sf.json').then(r => r.ok ? r.json() : null).then(j => {
     if (!j || !grp.parent && grp.userData.disposed) return;
     const list = j.buildings.filter(b => !excluded(b.p)).map(b => ({ p: b.p, y: b.y, h: b.h }));
-    if (list.length) grp.add(buildBuildings(list, { material: winMat }));
+    if (list.length) grp.add(buildBuildings(list, { material: winMat, windows: false }));
   }).catch(() => {});
   const sf = salesforce(U), ta = transamerica(U), su = sutro(U), co = coit(U);
   grp.add(sf, ta, su, co);
@@ -105,7 +105,7 @@ export function buildSkyline(ctx) {
 
 export function updateSkyline(obj, st) {
   const L = st.L, E = L.exposure, on = L.lightsOn, t = st.t;
-  for (const m of obj.userData.winMats) m.uniforms.uWin.value = 9 * E * on;     // ~9 cd/m2 lit office windows
+  for (const m of obj.userData.winMats) m.uniforms.uWin.value = 5 * E * on;     // ~5 cd/m2 lit office windows
   const sf = obj.userData.sf; sf.userData.crownMat.uniforms.uFlood.value.set(30 * E * on, 30 * E * on, 34 * E * on, 1);
   sf.userData.crownMat.uniforms.uFloodGeo.value.set(sf.position.y + 290, sf.position.y + 340, 200, 0);
   const cm = obj.userData.coit.userData.mat; cm.uniforms.uFlood.value.set(20 * E * on, 18 * E * on, 14 * E * on, 1);

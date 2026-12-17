@@ -84,3 +84,7 @@ kbd { font-family: var(--sans); font-size: 11.5px; padding: 1px 6px; border: 1px
   .tlabel { display: none; }
   #transport { padding: 6px 8px 10px; }
 }
+@media (max-width: 520px) {
+  .brand { display: none; }
+  #topbar { justify-content: flex-end; }
+}

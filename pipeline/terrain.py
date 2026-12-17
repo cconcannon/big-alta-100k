@@ -328,12 +328,15 @@ def build_mid(ix, iz, force=False):
     g = (x0 - res / 2, z0 - res / 2, x1 + res / 2, z1 + res / 2, MID_HRES, MID_HRES)
     # 10 m DEM is plenty at 32 m spacing (lidar only matters in near blocks; the runtime blends the seam)
     h, lok = dem_grid(*g, use_lidar=False, return_mask=True)
+    h = np.where(h < -30, np.nan, h)  # DEM no-data sentinels
     if np.isnan(h).any():
         t = terrarium_grid(*g, zoom=12)
         h = np.where(np.isnan(h), t, h)
         h = np.where(h < -20, np.nan, h)
     m, level, inland = water_mask(*g, h, lok)
     h = apply_water(h, m, level)
+    # remaining voids (deep channels clipped above, no-data) -> sea level, never the -50 m encoding floor
+    h = np.where(np.isnan(h), SEA_LEVEL, h)
     Image.fromarray(enc_height(h)).save(hp, optimize=True)
     col = s2_colour(x0, z0, x1, z1, MID_CRES)
     Image.fromarray(col).save(cp, quality=85)

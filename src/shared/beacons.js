@@ -21,7 +21,7 @@ void main(){
   float L = uI / max(d * d, 25.0) * exp(-uHaze * d) / pow(uPx * 1.5, 2.0);
   vC = uColor * L * uExposure;
   float b = max(vC.r, max(vC.g, vC.b));
-  float sz = clamp(2.0 + log2(1.0 + b) * 1.1, 2.0, 22.0);
+  float sz = clamp(1.4 + log2(1.0 + b) * 0.5, 1.4, 5.0);
   vC /= max(1.0, sz * sz / 3.0);
   gl_PointSize = uI > 0.0 ? sz : 0.0;
   gl_Position = projectionMatrix * mv;

@@ -34,6 +34,8 @@ varying vec3 vW; varying vec3 vN; varying vec2 vT; varying vec3 vCol;
 uniform vec3 uColor; uniform vec3 uCam;
 uniform vec3 uSunE; uniform vec3 uSkyE; uniform float uHaze;
 uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead;
+float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
+
 uniform vec4 uFlood;       // rgb (pre-exposed luminance scale), base height
 uniform vec4 uFloodGeo;    // y0, y1 of the lit band, falloff, facing axis weight
 uniform vec2 uFlute;       // spacing (m), depth
@@ -65,8 +67,8 @@ void main(){
   #endif
   vec3 E = uSunE * max(dot(N, uSunDirW), 0.0) + uSkyE * (0.55 + 0.45 * N.y);
   vec3 hl = uHeadPos - vW; float hd = length(hl); hl /= hd;
-  float spot = smoothstep(uHead.w, 0.97, dot(-hl, uHeadDir));
-  E += uHead.rgb * spot * max(dot(N, hl), 0.0) / max(hd * hd, 0.25);
+  float spot = headProfile(dot(-hl, uHeadDir));
+  E += uHead.rgb * spot * max(dot(N, hl), 0.0) / (hd * hd + 1.5);
   vec3 col = alb / PI * E;
   // floodlighting: luminance band between y0..y1, fading with height, stronger on faces seen from the ground
   if (uFlood.a > 0.0) {
@@ -86,7 +88,7 @@ void main(){
   float lit = step(0.62, h21(cell + floor(vW.xz / 40.0)));
   // distant facades: replace sub-pixel window grid by its average (no moire)
   float aa = clamp(max(fwidth(wx), fwidth(wy)) * 1.5 - 0.4, 0.0, 1.0);
-  float wl = mix(isWin * lit, 0.15 * step(0.2, 1.0 - abs(N.y)), aa);
+  float wl = mix(isWin * lit, 0.07 * step(0.2, 1.0 - abs(N.y)), aa);
   col += wl * uWin * mix(vec3(1.0, 0.85, 0.62), vec3(0.85, 0.92, 1.0), h21(cell.yx));
   #endif
   float dist = distance(vW, uCam);

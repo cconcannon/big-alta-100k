@@ -24,6 +24,8 @@ uniform vec3 uSkyE;
 uniform float uHaze;
 uniform float uCalm;
 uniform vec3 uHeadPos; uniform vec3 uHeadDir; uniform vec4 uHead;
+float headProfile(float c){ float a = acos(clamp(c, -1.0, 1.0)); return exp(-a * a / 0.08) + 0.05 * exp(-a * a / 0.6); }
+
 ${SKY_GLSL}
 #include <logdepthbuf_pars_fragment>
 float h2(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
@@ -59,7 +61,7 @@ void main(){
   vec3 body = deep * (uSkyE * 0.6 + uSunE * max(uSunDirW.y, 0.0)) / PI;
   // headlamp glint on nearby water
   vec3 hl = uHeadPos - vW; float hd = length(hl); hl /= hd;
-  float spot = smoothstep(uHead.w, 0.97, dot(-hl, uHeadDir));
+  float spot = headProfile(dot(-hl, uHeadDir));
   vec3 Hh = normalize(hl + V);
   body += uHead.rgb * spot * (pow(max(dot(N, Hh), 0.0), 80.0) * 2.0 + 0.02) / max(hd * hd, 1.0);
   vec3 col = mix(body, refl, F);

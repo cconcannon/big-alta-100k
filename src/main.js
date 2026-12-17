@@ -10,7 +10,7 @@ import { lighting, HEADLAMP_CD } from './engine/lighting.js';
 import { worldToLL, gridBearing } from './engine/geo.js';
 import { twilightPhase, gridConvergence } from './astro.js';
 import { Water } from './shared/water.js';
-import { CityLights } from './shared/citylights.js';
+import { CityLights, decodeLights } from './shared/citylights.js';
 import { Landmarks } from './engine/landmarks.js';
 import { Features } from './engine/features.js';
 import { UI } from './ui.js';
@@ -195,12 +195,12 @@ class App {
     // headlamp (both modes): world-space spot for meshes + terrain/water uniforms
     const head = L.headOn ? HEADLAMP_CD : 0;
     R.spot.intensity = head * E; R.lampMat.emissiveIntensity = head ? 2000 * E : 0;
-    R.beamMat.uniforms.uI.value = head && st.mode === 'chase' ? Math.min(0.35, 0.12 * Math.sqrt(E)) : 0;
+    R.beamMat.uniforms.uI.value = 0;
     const hp = new THREE.Vector3(), hd = new THREE.Vector3();
     if (st.mode === 'first') {
       hp.copy(this.camera.position).add(new THREE.Vector3(0, -0.05, 0));
       // lamp points where the head points (yaw of view, pitched down)
-      this.camera.getWorldDirection(hd); hd.y -= 0.32; hd.normalize();
+      this.camera.getWorldDirection(hd); hd.y -= 0.17; hd.normalize();
     } else {
       R.lampAnchor.getWorldPosition(hp);
       R.spotTarget.getWorldPosition(hd); hd.sub(hp).normalize();
@@ -214,7 +214,8 @@ class App {
     this.features.update(t, L, p);
     this.landmarks.update(t, L, p, d);
     this.terrain.update(this.camera);
-    this.post.bloomStrength = 0.05 + 0.1 * L.night;
+    this.post.bloomStrength = 0.03 + 0.03 * L.night;
+    this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
     // info for HUD / API
     this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
   }
@@ -271,6 +272,6 @@ window.BA = {
   setCamera: (m) => app.setCamera(m), setLook: (y, p) => app.setLook(y, p), setLightMode: (m) => app.setLightMode(m),
   getState: () => app.getState(), renderOnce: () => { app.renderOnce(); return app.getState(); },
   settle: async (ms = 60000) => { const t0 = performance.now(); while (!app.terrain.settled(app.focusPoints(app.state.t)) || !app.features.settled()) { app.updateScene(app.state.t); if (performance.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 50)); } app.features.sync(); return true; },
-  exportVideo: (opts) => app.exporter.run(opts), app,
+  exportVideo: (opts) => app.exporter.run(opts), app, decodeLights,
 };
 app.boot().catch(err => { console.error(err); app.ui?.loading(1, 'Failed to start: ' + (err && err.message || err)); app._rej(err); });

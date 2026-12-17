@@ -136,7 +136,8 @@ export class Exporter {
           await enc.flush(); enc.close(); muxer.finalize();
           const ext = isMp4 ? 'mp4' : 'webm';
           this.blob = new Blob([target.buffer], { type: isMp4 ? 'video/mp4' : 'video/webm' });
-          this.filename = `big-alta-100k-km${(o.fromKm ?? 0).toFixed(1)}-${(o.toKm ?? 0).toFixed(1)}-${o.cam || 'chase'}-${speed}x.${ext}`;
+          const kmA = o.fromKm ?? c.distanceAt(t0) / 1000, kmB = o.toKm ?? c.distanceAt(t1) / 1000;
+          this.filename = `big-alta-100k-km${kmA.toFixed(1)}-${kmB.toFixed(1)}-${o.cam || 'chase'}-${speed}x.${ext}`;
           result = { blob: this.blob, filename: this.filename, frames: nFrames, codec: pick.codec, container: pick.container };
         } else { try { enc.close(); } catch (e) { /* closed */ } }
       } else {

@@ -56,7 +56,8 @@ def write_manifest():
     for p in sorted(td.glob("mid_*.h.png")):
         nm = p.name[:-6]
         ix, iz = _parse(nm)
-        mid.append(dict(name=nm, ix=ix, iz=iz, lights=(td / f"{nm}.lights.bin").exists()))
+        lf = td / f"{nm}.lights.json"
+        mid.append(dict(name=nm, ix=ix, iz=iz, lights=(json.load(open(lf))["n"] if lf.exists() else 0)))
     ranges = []
     for p in sorted((OUT / "ranges").glob("*.json")):
         ranges.append(json.loads(p.read_text()))

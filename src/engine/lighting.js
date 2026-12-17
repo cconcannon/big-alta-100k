@@ -15,15 +15,15 @@ export function lighting(sky, mode) {
   // mesopic vision: colour saturation of dim skylight drops (3-band sky over-saturates twilight hues)
   const Y = 0.2126 * ambient[0] + 0.7152 * ambient[1] + 0.0722 * ambient[2];
   const sunH = sunE[1] * sunUp;
-  const des = mode === 'day' ? 0 : 0.55 * Math.min(1, Math.max(0, 1 - Math.log10(1 + (sunH + Y) / 20) / 2));
+  const des = mode === 'day' ? 0 : 0.7 * Math.min(1, Math.max(0, 1 - Math.log10(1 + (sunH + Y) / 20) / 2));
   ambient = ambient.map(v => v + (Y - v) * des);
   const Eh = sunH + ambient[1];
   // adaptation luminance of a grey card, floored for mesopic night vision
   const Lscene = Eh * 0.18 / Math.PI;
   // perceptual key: dim scenes are shown darker than a mid-grey day scene
   const lg = Math.log10(Math.max(Lscene, 1e-4));
-  const ks = Math.min(1, Math.max(0, (lg + 1) / 3));
-  const KEY = 0.2 * (0.55 + 0.45 * ks * ks * (3 - 2 * ks));
+  const ks = Math.min(1, Math.max(0, (lg + 0.3) / 3.3));
+  const KEY = 0.2 * (0.25 + 0.75 * ks * ks * (3 - 2 * ks));
   const headOn = mode !== 'day' && sky.sunAlt < -4;
   // dark-adapted exposure (no lamp) vs. lamp-adapted: the lamp pool sets adaptation at night
   const darkExp = KEY / Math.max(Lscene, 0.006);

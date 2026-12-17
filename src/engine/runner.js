@@ -52,20 +52,32 @@ export class Runner {
     }
     this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = false; } });
     // headlamp: real spot light for meshes + a faint visible beam cone
-    this.spot = new THREE.SpotLight(0xfff4e6, 0, 80, 0.42, 0.55, 2);
+    this.spot = new THREE.SpotLight(0xfff4e6, 0, 80, 0.6, 0.85, 2);
     this.spot.position.set(0, 0, 0);
     this.lampAnchor.add(this.spot);
-    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -0.35, -1); this.lampAnchor.add(this.spotTarget);
+    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -0.18, -1); this.lampAnchor.add(this.spotTarget);
     this.spot.target = this.spotTarget;
     const coneG = new THREE.ConeGeometry(Math.tan(0.36) * 9, 9, 24, 1, true); coneG.translate(0, -4.5, 0); coneG.rotateX(-Math.PI / 2 + 0.0);
     this.beamMat = new THREE.ShaderMaterial({
       uniforms: { uI: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-      vertexShader: `varying float vD; varying vec3 vN; varying vec3 vV; void main(){ vD = -position.z; vec4 mv = modelViewMatrix*vec4(position,1.0); vV = normalize(-mv.xyz); vN = normalize(normalMatrix*normal); gl_Position = projectionMatrix*mv; }`,
-      fragmentShader: `uniform float uI; varying float vD; varying vec3 vN; varying vec3 vV; void main(){ float f = exp(-vD*0.32) * (1.0 - smoothstep(0.0, 9.0, vD)); float rim = pow(1.0 - abs(dot(vN, vV)), 1.5); gl_FragColor = vec4(vec3(1.0,0.96,0.88) * uI * f * (0.25 + 0.75*(1.0-rim)), 1.0); }`,
+      vertexShader: `#include <common>
+#include <logdepthbuf_pars_vertex>
+varying float vD; varying vec3 vN; varying vec3 vV;
+void main(){ vD = -position.z; vec4 mv = modelViewMatrix*vec4(position,1.0); vV = normalize(-mv.xyz); vN = normalize(normalMatrix*normal); gl_Position = projectionMatrix*mv;
+#include <logdepthbuf_vertex>
+}`,
+      // faint scattering in humid air: strongest near the lamp, fades along the beam and toward the cone edge
+      fragmentShader: `#include <logdepthbuf_pars_fragment>
+uniform float uI; varying float vD; varying vec3 vN; varying vec3 vV;
+void main(){
+#include <logdepthbuf_fragment>
+  float f = exp(-vD * 0.45) * (1.0 - smoothstep(1.0, 8.0, vD)) * smoothstep(0.0, 0.6, vD);
+  float face = abs(dot(vN, vV));
+  gl_FragColor = vec4(vec3(1.0, 0.96, 0.88) * uI * f * face * face, 1.0); }`,
     });
     this.beam = new THREE.Mesh(coneG, this.beamMat);
     this.beam.rotation.x = -0.33; // aim slightly down
-    this.lampAnchor.add(this.beam);
+    this.beam.visible = false; // clear air: no visible beam (kept for API compatibility, never drawn)
     this.beam.renderOrder = 10;
   }
 
