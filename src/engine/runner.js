@@ -1,7 +1,7 @@
 // Procedural runner figure (placeholder kit: neutral colours, cap, hydration vest,
 // headlamp) with a cadence-driven run cycle and a power-hike gait.
 import * as THREE from 'three';
-import { HEAD_RANGE, HEAD_PITCH, HEAD_DECAY } from './lighting.js';
+import { HEAD_RANGE, HEAD_DECAY } from './lighting.js';
 
 function capsule(r, len, mat) {
   const g = new THREE.CapsuleGeometry(r, len, 4, 8);
@@ -53,10 +53,9 @@ export class Runner {
     }
     this.root.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } }); // shaded by trees and terrain like its surroundings
     // headlights: a real spot light for meshes (its beam pattern is replaced by the engine's, sunshadow.js). The
-    // light and its target live in the scene, placed each frame by main.js, so they also work in first person
-    // (three.js drops lights under a hidden parent). spotTarget marks the beam axis in chase view.
+    // light and its target live in the scene, placed and aimed each frame by main.js, so they also work in first
+    // person (three.js drops lights under a hidden parent).
     this.spot = new THREE.SpotLight(0xfff7eb, 0, HEAD_RANGE, Math.PI / 2, 1.0, HEAD_DECAY);
-    this.spotTarget = new THREE.Object3D(); this.spotTarget.position.set(0, -HEAD_PITCH, -1); this.lampAnchor.add(this.spotTarget);
     const coneG = new THREE.ConeGeometry(Math.tan(0.36) * 9, 9, 24, 1, true); coneG.translate(0, -4.5, 0); coneG.rotateX(-Math.PI / 2 + 0.0);
     this.beamMat = new THREE.ShaderMaterial({
       uniforms: { uI: { value: 0 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
@@ -83,36 +82,55 @@ void main(){
 
   /** pose for race time t. speed m/s, grade %, phase in cycles; idle 0..1 blends to a standing pose (stops, finish) */
   pose(phase, speed, grade, playbackSpeed, idle = 0) {
+    // Sign conventions (the figure faces -z, the direction of travel):
+    //   a limb hanging from its joint (thigh, shin, upper arm, forearm): rotation.x > 0 swings its far end forward,
+    //     so hips flex with +, knees bend with - (heel toward the seat), elbows bend with + (hand forward and up);
+    //   the upright trunk and neck: rotation.x < 0 leans forward;
+    //   the foot: rotation.x > 0 lifts the toe.
+    // One gait cycle is two steps. Per leg, sin(p) is the thigh swing: forward while p runs -90..+90 deg (swing,
+    // knee folded), back while p runs 90..270 deg (stance, foot on the ground).
     const L = this.limbs;
-    const hike = speed < 1.55 && grade > 6 || speed < 1.15;
-    const run = !hike && speed > 0.4;
+    const slow = speed < 1.55 && grade > 6 || speed < 1.15; // not running
+    const hike = slow && grade > 6;                         // power hike on climbs; plain walk otherwise
+    const run = !slow && speed > 0.4;
     const ph = phase * Math.PI * 2;
     const amp = run ? Math.min(1, 0.55 + speed * 0.12) : (speed > 0.2 ? 0.5 : 0.08);
-    const lean = run ? 0.12 + Math.max(0, grade) * 0.004 : (hike ? 0.32 + Math.min(0.2, Math.max(0, grade) * 0.008) : 0.05);
-    this.pelvis.rotation.x = -lean * 0.4;
+    const lean = run ? 0.12 + Math.max(0, grade) * 0.004 : (hike ? 0.32 + Math.min(0.2, Math.max(0, grade) * 0.008) : 0.07);
+    const pelvis = this.pelvis.rotation.x = -lean * 0.4;
     this.torso.rotation.x = -lean * 0.8;
     this.neck.rotation.x = lean * 0.7;
+    let sole = Infinity; // lowest point of either shoe below the body origin
     for (const [side, sgn] of [['L', 1], ['R', -1]]) {
       const p = ph + (sgn > 0 ? 0 : Math.PI);
       const s = Math.sin(p), c = Math.cos(p);
+      let hip, knee, swingAnkle; // hip flexion (+ forward), knee flexion (>= 0), ankle while the foot is in the air
       if (run) {
-        L[side].hip.rotation.x = -(0.15 + 0.62 * s) * amp - 0.1;
-        L[side].kn.rotation.x = (0.35 + 0.95 * Math.max(0, -Math.sin(p - 0.9))) * amp + 0.2;
-        L[side].an.rotation.x = -0.15 * c;
-        L[side].sh.rotation.x = (0.55 * s) * amp + 0.05;
-        L[side].el.rotation.x = -1.35;
+        hip = (0.15 + 0.62 * s) * amp + 0.1;
+        knee = (0.35 + 0.95 * Math.max(0, Math.cos(p + 0.5))) * amp + 0.2; // folds just after toe-off, open again before the foot lands
+        swingAnkle = -0.2;                                // relaxed, toe a little down
+        L[side].sh.rotation.x = -0.55 * s * amp + 0.05;   // arm opposite to the leg on its side
+        L[side].el.rotation.x = 1.35 - 0.2 * s;           // elbows at about a right angle, a little tighter on the forward swing
       } else {
-        L[side].hip.rotation.x = -(0.15 + 0.38 * s) * amp - lean * 0.5;
-        L[side].kn.rotation.x = (0.25 + 0.5 * Math.max(0, -Math.sin(p - 0.6))) * amp + 0.15;
-        L[side].an.rotation.x = 0.1 * c;
-        // power hike: hands push on the thighs
-        L[side].sh.rotation.x = hike ? 0.55 - 0.25 * s : 0.3 * s * amp;
-        L[side].el.rotation.x = hike ? -0.55 : -0.5;
+        hip = (0.15 + 0.38 * s) * amp + lean * 0.5;
+        knee = (0.25 + 1.1 * Math.max(0, Math.cos(p + 0.97))) * amp + 0.15; // lifts the foot clear as the leg comes through
+        swingAnkle = 0.1;                                 // toe up to clear the ground
+        // power hike: hands ride the thighs and push down on them; walk: arms swing opposite to the legs
+        L[side].sh.rotation.x = hike ? 0.2 + 0.2 * s : -0.5 * s * amp + 0.05;
+        L[side].el.rotation.x = hike ? 0.25 : 0.4;
       }
+      // foot: flat on the ground through stance as far as the ankle allows (the heel lifts late in stance)
+      const thigh = pelvis + hip, shin = thigh - knee;                         // pitch from vertical
+      const stance = Math.min(1, Math.max(0, (0.1 - c) / 0.5));
+      const ankle = stance * Math.min(0.35, Math.max(-0.45, -shin)) + (1 - stance) * swingAnkle;
+      L[side].hip.rotation.x = hip; L[side].kn.rotation.x = -knee; L[side].an.rotation.x = ankle;
       L[side].sh.rotation.z = 0.12 * sgn;
+      // height of the sole's toe and heel ends: hip joint, thigh 0.42, shin 0.45, shoe sole 0.055 below the ankle
+      const foot = shin + ankle, cf = 0.055 * Math.cos(foot), sf = Math.sin(foot);
+      sole = Math.min(sole, 0.95 - 0.02 * Math.cos(pelvis) - 0.42 * Math.cos(thigh) - 0.45 * Math.cos(shin) - cf + Math.min(0.185 * sf, -0.085 * sf));
     }
-    const bob = run ? Math.abs(Math.sin(ph)) * 0.05 * amp : Math.abs(Math.sin(ph)) * 0.015;
-    this.body.position.y = bob - (run ? 0.02 : 0.03) - lean * 0.08;
+    // run: the body rises between steps (both feet leave the ground). walk and hike: one foot is always on the
+    // ground, so the body rides at whatever height puts the lower shoe on it.
+    this.body.position.y = run ? Math.abs(Math.sin(ph)) * 0.05 * amp - 0.02 - lean * 0.08 : -sole;
     this.gait = hike ? 'hike' : (run ? 'run' : 'walk');
     if (idle > 0) {
       // standing: upright, legs straight and slightly apart, arms hanging with a little bend
@@ -120,8 +138,8 @@ void main(){
       mix(this.pelvis, 'x', 0); mix(this.torso, 'x', -0.04); mix(this.neck, 'x', 0.06);
       for (const [side, sgn] of [['L', 1], ['R', -1]]) {
         const l = L[side];
-        mix(l.hip, 'x', -0.02); mix(l.kn, 'x', 0.05); mix(l.an, 'x', 0);
-        mix(l.sh, 'x', 0.05); mix(l.el, 'x', -0.35); mix(l.sh, 'z', 0.1 * sgn);
+        mix(l.hip, 'x', 0.02); mix(l.kn, 'x', -0.05); mix(l.an, 'x', 0.03);
+        mix(l.sh, 'x', 0.05); mix(l.el, 'x', 0.35); mix(l.sh, 'z', 0.1 * sgn);
         l.hip.rotation.z = 0.04 * sgn * k;
       }
       this.body.position.y += (-0.005 - this.body.position.y) * k;

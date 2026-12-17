@@ -294,13 +294,17 @@ class App {
     R.spot.intensity = head * E; R.lampMat.emissiveIntensity = 2000 * L.head * E;
     R.beamMat.uniforms.uI.value = 0;
     const hp = new THREE.Vector3(), hd = new THREE.Vector3();
+    // the beam follows the slope of the trail like a car's lights, not the nod of the runner's head (a power
+    // hike leans the head well forward, which would put the beam on the ground at the runner's feet)
+    const slopeA = Math.atan(grade / 100);
     if (st.mode === 'first') {
       hp.copy(this.camera.position).add(new THREE.Vector3(0, -0.05, 0));
-      // lamp points where the head points (yaw of view, pitched down)
-      this.camera.getWorldDirection(hd); hd.y -= HEAD_PITCH; hd.normalize();
+      // yaw and look of the view; the view itself takes up 0.55 of the slope (camera.js), the beam the rest
+      this.camera.getWorldDirection(hd); hd.y += 0.45 * slopeA - HEAD_PITCH; hd.normalize();
     } else {
       R.lampAnchor.getWorldPosition(hp);
-      R.spotTarget.getWorldPosition(hd); hd.sub(hp).normalize();
+      const hl = Math.hypot(p.bx, p.bz) || 1, pit = slopeA - 0.06 - HEAD_PITCH; // 0.06: the view's own downward tilt in first person
+      hd.set(p.bx / hl * Math.cos(pit), Math.sin(pit), p.bz / hl * Math.cos(pit));
     }
     U.uHeadPos.value.copy(hp); U.uHeadDir.value.copy(hd);
     R.spot.position.copy(hp); R.spot.target.position.copy(hp).add(hd);

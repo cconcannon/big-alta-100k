@@ -261,9 +261,10 @@ until after sunrise, and a real trail lamp lights a small pool, so both are deli
 was" rule the rest of the lighting follows. The moonlight is a key light from the south-west (2.8 lux on a facing
 surface, no shadows, no disc in the sky) plus 1.2 lux of fill on top of the 0.5 lux night fill, and a faint blue lift
 of the sky: about ten times true full-moon light, because the exposure adapted to the headlights would show the real
-0.25 lux as black. The headlights are a fan about ±35° wide and ±17° tall with a brighter core on the axis, aimed 4°
-below the heading, falling off as r^−0.65 out to 220 m, so the ground far ahead is lit about as well as the ground a
-few steps away; there is no visible volumetric cone (clear air). The terrain, structure and water shaders evaluate the
+0.25 lux as black. The headlights are a fan about ±35° wide and ±17° tall with a brighter core on the axis, falling
+off as r^−0.65 out to 220 m, so the ground far ahead is lit about as well as the ground a few steps away. The beam
+is aimed along the slope of the trail and about 7° down, like a car's lights, not with the nod of the runner's head,
+so the core lands some 12 m ahead on climbs and descents alike; there is no visible volumetric cone (clear air). The terrain, structure and water shaders evaluate the
 beam themselves, and three.js materials get the same pattern through a patched spot light, in both camera modes.
 Headlights fade out between a sun altitude of −5° and −2.5°, the moonlight between −8° and −2°
 (`src/engine/lighting.js`).

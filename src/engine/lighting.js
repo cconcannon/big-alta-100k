@@ -12,7 +12,7 @@ export const HEAD_DECAY = 0.65;
 export const HEAD_RANGE = 220;           // m, smooth cut-off
 export const HEAD_FAN_H = 0.60;          // rad, Gaussian sigma of the fan to the sides
 export const HEAD_FAN_V = 0.30;          // rad, sigma above and below the axis
-export const HEAD_PITCH = 0.07;          // the axis points this far below the heading (slope of ~7 %)
+export const HEAD_PITCH = 0.07;          // with the view's own 0.06 tilt, the axis points ~0.13 rad below the trail's slope: the core lands ~12 m ahead
 // Moonlight: a key light from a fixed direction (no disc is drawn: the moon was not up) plus a soft fill and a
 // faint blue lift of the sky. The lamp-adapted exposure would show true full-moon light (~0.25 lux) as black, so
 // it is ~10 x stronger: what a dark-adapted eye makes of a moonlit landscape, shown beside the headlights.
