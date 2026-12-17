@@ -18,8 +18,8 @@ done
 [ -e "$HERE/data/cache" ] || ln -s "$MAIN/data/cache" "$HERE/data/cache"
 case "$1" in
   link) [ -e "$HERE/data/out" ] || ln -s "$MAIN/data/out" "$HERE/data/out" ;;
-  copy) if [ -L "$HERE/data/out" ]; then rm "$HERE/data/out"; fi; mkdir -p "$HERE/data/out"; rsync -a "$MAIN/data/out/" "$HERE/data/out/" ;;
-  sync) if [ -L "$HERE/data/out" ]; then echo "data/out is a link; nothing to sync"; else rsync -a --ignore-existing "$MAIN/data/out/" "$HERE/data/out/"; fi ;;
+  copy) if [ -L "$HERE/data/out" ]; then rm "$HERE/data/out"; fi; mkdir -p "$HERE/data/out"; cp -a "$MAIN/data/out/." "$HERE/data/out/" ;;
+  sync) if [ -L "$HERE/data/out" ]; then echo "data/out is a link; nothing to sync"; else cp -an "$MAIN/data/out/." "$HERE/data/out/"; fi ;;
   *) echo "usage: tools/wt.sh link|copy|sync"; exit 1 ;;
 esac
 ls -ld "$HERE/data/cache" "$HERE/data/out" "$HERE/node_modules"

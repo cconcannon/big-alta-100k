@@ -22,6 +22,60 @@ export class Course {
       let dx = this.X[b] - this.X[a], dz = this.Z[b] - this.Z[a]; const l = Math.hypot(dx, dz) || 1;
       this.HX[i] = dx / l; this.HZ[i] = dz / l;
     }
+    this.stops = this.computeStops();
+  }
+  /** Stops from the 1 Hz `moving` stream: contiguous not-moving runs of >= minS seconds, merged when
+   *  they lie within mergeM metres of each other along the course. Each stop keeps all of its
+   *  not-moving runs (also the short ones inside it) so the idle pose follows the data. */
+  computeStops(minS = 45, mergeM = 30) {
+    const mv = this.s.moving, dist = this.s.dist; if (!mv) return [];
+    const runs = [];
+    let a = -1;
+    for (let i = 0; i <= mv.length; i++) {
+      const still = i < mv.length && mv[i] < 0.5;
+      if (still && a < 0) a = i; else if (!still && a >= 0) { runs.push([a, i]); a = -1; }
+    }
+    const stops = [];
+    for (const r of runs) {
+      if (r[1] - r[0] < minS) continue;
+      const last = stops[stops.length - 1];
+      if (last && Math.abs(dist[r[0]] - dist[last.t1 - 1]) <= mergeM) last.t1 = r[1];
+      else stops.push({ t0: r[0], t1: r[1] });
+    }
+    for (const s of stops) {
+      s.runs = runs.filter(r => r[0] >= s.t0 && r[1] <= s.t1);
+      s.d = dist[s.t0]; s.km = s.d / 1000; s.dur = s.t1 - s.t0;
+      s.still = s.runs.reduce((n, r) => n + r[1] - r[0], 0);
+    }
+    return stops;
+  }
+  /** stop containing race time t, or null */
+  stopAt(t) { for (const s of this.stops || []) if (t >= s.t0 && t < s.t1) return s; return null; }
+  /** 0..1 weight of the idle (standing) pose at t: ramps over 1.2 s at the ends of not-moving runs inside stops, 1 at the finish */
+  idleWeight(t) {
+    if (t >= this.duration - 0.5) return 1;
+    const s = this.stopAt(t); if (!s) return 0;
+    for (const r of s.runs) if (t >= r[0] - 0.6 && t <= r[1] + 0.6) {
+      const e = Math.min(t - (r[0] - 0.6), r[1] + 0.6 - t) / 1.2; const w = Math.min(1, Math.max(0, e)); return w * w * (3 - 2 * w);
+    }
+    return 0;
+  }
+  /** race time reached after u seconds of moving time from t0 when stops are skipped (pure) */
+  skipTime(t0, u) {
+    let t = t0;
+    for (const s of this.stops || []) {
+      if (s.t1 <= t) continue;
+      if (s.t0 <= t) { t = s.t1; continue; }
+      if (t + u < s.t0) return t + u;
+      u -= s.t0 - t; t = s.t1;
+    }
+    return t + u;
+  }
+  /** seconds of [t0, t1] outside stops */
+  movingSeconds(t0, t1) {
+    let n = t1 - t0;
+    for (const s of this.stops || []) n -= Math.max(0, Math.min(t1, s.t1) - Math.max(t0, s.t0));
+    return Math.max(0, n);
   }
   clampT(t) { return Math.min(Math.max(t, 0), this.duration); }
   stream(name, t) {

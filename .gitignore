@@ -8,3 +8,7 @@ __pycache__/
 data/out/
 .publish/
 .claude/worktrees/
+# worktree links made by tools/wt.sh (symlinks do not match the directory patterns above)
+/node_modules
+/data/cache
+/data/out

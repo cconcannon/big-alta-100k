@@ -15,7 +15,7 @@ import { Landmarks } from './engine/landmarks.js';
 import { Features } from './engine/features.js';
 import { UI } from './ui.js';
 import { Exporter } from './engine/export.js';
-import { SEGMENTS } from './segments/index.js';
+import { SEGMENTS, AID_STATIONS, FINISH, segmentAt } from './segments/index.js';
 
 const DATA = 'data';
 const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 240, 480];
@@ -25,6 +25,23 @@ const store = {
 };
 
 async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error(`${u}: HTTP ${r.status}`); return r.json(); }
+
+/** WebGL2 probe on a throwaway canvas, so a missing GPU shows a friendly message instead of a raw error */
+function webglAvailable() {
+  try { const c = document.createElement('canvas'); const g = c.getContext('webgl2'); if (!g) return false; g.getExtension('WEBGL_lose_context')?.loseContext(); return true; } catch (e) { return false; }
+}
+
+/** km ranges of the course that have near terrain blocks under them (for ?unlock=1) */
+function coveredKm(course, man) {
+  const size = man.near.size, have = new Set(man.near.blocks.map(b => `${b.ix},${b.iz}`));
+  const out = []; let a = -1; const step = 50;
+  for (let d = 0; d <= course.total + step; d += step) {
+    const p = course.at(Math.min(d, course.total));
+    const ok = d <= course.total && have.has(`${Math.floor(p.x / size)},${Math.floor(p.z / size)}`);
+    if (ok && a < 0) a = d; else if (!ok && a >= 0) { out.push([+(a / 1000).toFixed(2), +(Math.min(course.total, d - step) / 1000).toFixed(2)]); a = -1; }
+  }
+  return out;
+}
 
 class App {
   constructor() {
@@ -37,11 +54,19 @@ class App {
     const qual = q.get('quality') || store.get('quality') || 'medium';
     this.state.quality = ['low', 'medium', 'high'].includes(qual) ? qual : 'medium';
     this.ui = new UI(this);
+    if (!webglAvailable()) { this.ui.fatal('This fly-through needs WebGL 2, which is not available in this browser right now.', 'Try another browser, turn on hardware acceleration, or update your graphics drivers.'); this._rej(new Error('WebGL 2 unavailable')); return; }
     this.ui.loading(0.02, 'Loading course…');
     const [man, courseJ, stars] = await Promise.all([getJSON(`${DATA}/manifest.json`), getJSON(`${DATA}/course.json`), getJSON(`${DATA}/stars.json`)]);
     this.man = man;
     this.course = new Course(courseJ);
-    const built = man.built_km.length ? man.built_km : [[0, 0]];
+    this.segments = SEGMENTS; this.aid = AID_STATIONS; this.finish = FINISH;
+    // aid-station names for the stops found in the data (nearest listed station within 1.5 km)
+    for (const s of this.course.stops) { let best = null; for (const a of AID_STATIONS) if (Math.abs(a.km - s.km) < 1.5 && (!best || Math.abs(a.km - s.km) < Math.abs(best.km - s.km))) best = a; s.name = best ? best.name : `km ${s.km.toFixed(1)}`; }
+    // dev: ?unlock=1 opens every stretch that has near tiles; ?unlock=all the whole course (coarse terrain where tiles are missing)
+    this.unlock = q.get('unlock') === '1' || q.get('unlock') === 'all' ? q.get('unlock') : false;
+    let built = man.built_km.length ? man.built_km : [[0, 0]];
+    if (this.unlock === 'all') built = [[0, +(this.course.total / 1000).toFixed(2)]];
+    else if (this.unlock) { const cov = coveredKm(this.course, man); if (cov.length) built = cov; }
     this.builtKm = built;
     this.tMin = this.course.timeAtDistance(built[0][0] * 1000);
     this.tMax = Math.floor(this.course.timeAtDistance(built[built.length - 1][1] * 1000));
@@ -66,7 +91,7 @@ class App {
     this.hemi = new THREE.HemisphereLight(0x8899aa, 0x223322, 0); this.scene.add(this.hemi);
     this.runner = new Runner();
     this.scene.add(this.runner.root);
-    this.rig = new CameraRig(this.camera, this.course, this.terrain);
+    this.rig = new CameraRig(this.camera, this.course, this.terrain, this);
     this.city = new CityLights(this);
     this.scene.add(this.city.group);
     this.features = new Features(this);
@@ -74,18 +99,22 @@ class App {
     this.landmarks = new Landmarks(this, SEGMENTS);
     this.scene.add(this.landmarks.group);
     this.exporter = new Exporter(this);
-    // initial state from query (dev only)
+    // initial state from the URL (deep links: ?km=…&cam=…&speed=…&light=…; t= in race seconds also works)
     if (q.get('t')) this.state.t = +q.get('t');
+    if (q.get('km') && isFinite(+q.get('km'))) this.state.t = this.course.timeAtDistance(+q.get('km') * 1000);
     if (q.get('cam')) this.state.mode = q.get('cam') === 'first' ? 'first' : 'chase';
     if (q.get('light')) this.state.light = q.get('light') === 'day' ? 'day' : 'race';
-    if (q.get('speed')) this.state.speed = +q.get('speed');
+    if (q.get('speed') && +q.get('speed') > 0) this.state.speed = Math.max(0.25, Math.min(1000, +q.get('speed')));
+    this.state.skipStops = q.get('skip') ? q.get('skip') === '1' : store.get('skipStops') === '1';
     if (q.get('yaw')) this.rig.yaw = +q.get('yaw');
     if (q.get('pitch')) this.rig.pitch = +q.get('pitch');
     this.state.t = Math.min(Math.max(this.state.t, this.tMin), this.tMax);
     this.rig.mode = this.state.mode;
     this.ui.loading(0.1, 'Loading terrain…');
+    // street lights load beside the terrain; boot waits for them only when the start is in the dark
+    this.cityReady = this.city.load().catch(e => console.warn('city lights', e));
     await this.terrain.loadFar();
-    await this.city.load();
+    if (this.state.t < 6000) await this.cityReady;
     // wait for the blocks around the start
     const t0 = performance.now();
     while (true) {
@@ -116,8 +145,9 @@ class App {
     const d = c.distanceAt(t);
     const pts = [];
     const a = c.at(d); pts.push({ x: a.x, z: a.z, w: 1 });
-    const ahead = Math.min(4000, 300 + this.state.speed * 12);
-    for (const k of [0.33, 0.66, 1]) { const p = c.at(Math.min(c.total, d + ahead * k)); pts.push({ x: p.x, z: p.z, w: 1.15 }); }
+    // preload along the direction of travel: ~25 s of wall time at an average 3 m/s, at least 400 m
+    const ahead = Math.min(4000, 400 + this.state.speed * 75);
+    for (const k of [0.25, 0.5, 0.75, 1]) { const p = c.at(Math.min(c.total, d + ahead * k)); pts.push({ x: p.x, z: p.z, w: 1.1 + 0.15 * k }); }
     const b = c.at(Math.max(0, d - 300)); pts.push({ x: b.x, z: b.z, w: 1.4 });
     pts.push({ x: this.camera.position.x, z: this.camera.position.z, w: 1.2 });
     return pts;
@@ -139,6 +169,23 @@ class App {
     this.sky.starU.uPixelScale.value = 1 / Math.pow(this.camera.fov * Math.PI / 180 / ph, 2) * 1.0;
   }
 
+  /** true when a near block exists in the data for (x, z) but is not resident yet */
+  nearPending(x, z) {
+    const s = this.terrain.nearSize, k = `${Math.floor(x / s)},${Math.floor(z / s)}`;
+    if (!this._nearKeys) this._nearKeys = new Set(this.man.near.blocks.map(b => `${b.ix},${b.iz}`));
+    return this._nearKeys.has(k) && !this.terrain.hasNearAt(x, z);
+  }
+  segmentAt(km) { return segmentAt(km); }
+  seekKm(km) { this.seek(this.course.timeAtDistance(+km * 1000)); }
+  /** previous / next aid station (or start / finish) relative to the current time */
+  jumpAid(dir) {
+    const marks = [this.tMin, ...this.course.stops.map(s => s.t0), this.course.duration].filter(t => t >= this.tMin && t <= this.tMax);
+    const t = this.state.t;
+    const target = dir > 0 ? marks.find(m => m > t + 1) : [...marks].reverse().find(m => m < t - 3);
+    if (target !== undefined) { this.seek(target); const s = this.course.stopAt(target); this.ui.toast(s ? `Aid station · ${s.name}` : (target >= this.course.duration - 1 ? `Finish · ${FINISH.name}` : 'Start')); }
+    else this.ui.toast(dir > 0 ? 'No later aid station in the built range' : 'No earlier aid station');
+  }
+  setSkipStops(on) { this.state.skipStops = !!on; store.set('skipStops', on ? '1' : '0'); this.ui.sync(); }
   play() { this.state.playing = true; if (this.state.t >= this.tMax - 0.5) this.state.t = this.tMin; this.ui.sync(); }
   pause() { this.state.playing = false; this.ui.sync(); }
   seek(t) { this.state.t = Math.min(Math.max(+t, this.tMin), this.tMax); this.ui.sync(); this.dirty = true; }
@@ -185,12 +232,12 @@ class App {
     const grade = 100 * (c.at(Math.min(c.total, d + 10)).y - c.at(Math.max(0, d - 10)).y) / 20;
     const R = this.runner;
     R.root.position.set(p.x, ry, p.z);
-    const fr = this.rig.frame(t, 1);
     R.root.rotation.set(0, Math.atan2(-p.hx, -p.hz), 0);
-    R.pose(c.gaitPhase(t), vel, grade, st.speed);
+    const idle = c.idleWeight(t), stop = c.stopAt(t);
+    R.pose(c.gaitPhase(t), vel, grade, st.speed, idle);
     R.root.updateMatrixWorld(true);
     // camera
-    this.rig.update(t, st.speed, ry, c.gaitPhase(t), st.speed <= 4);
+    this.rig.update(t, st.speed, ry, c.gaitPhase(t), idle);
     R.root.visible = st.mode === 'chase';
     // headlamp (both modes): world-space spot for meshes + terrain/water uniforms
     const head = L.headOn ? HEADLAMP_CD : 0;
@@ -217,7 +264,7 @@ class App {
     this.post.bloomStrength = 0.03 + 0.03 * L.night;
     this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
     // info for HUD / API
-    this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
+    this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span, idle, stop, finished: t >= c.duration - 0.5, seg: segmentAt(d / 1000) };
   }
 
   renderOnce(target = null) {
@@ -232,9 +279,14 @@ class App {
     const dt = Math.min(0.25, (ts - this.last) / 1000); this.last = ts;
     const st = this.state;
     if (st.playing) {
-      st.t += dt * st.speed;
-      if (st.t >= this.tMax) { st.t = this.tMax; this.pause(); }
-    }
+      // buffer instead of running onto missing terrain: hold time while the block under the runner is pending
+      const p = this.course.at(this.course.distanceAt(st.t));
+      this.buffering = this.nearPending(p.x, p.z);
+      if (!this.buffering) {
+        st.t = st.skipStops ? this.course.skipTime(st.t, dt * st.speed) : st.t + dt * st.speed;
+        if (st.t >= this.tMax) { st.t = this.tMax; this.pause(); if (this.tMax >= this.course.duration - 0.5) this.ui.toast(`Finish · ${FINISH.name} · ${this.ui.elapsed(this.course.duration)}`, 5000); }
+      }
+    } else this.buffering = false;
     this.renderOnce();
     // fps + automatic resolution scaling
     const a = this.fpsAcc; a.n++; a.t += dt;
@@ -261,7 +313,12 @@ class App {
       drawCalls: this.post.sceneStats?.calls, triangles: this.post.sceneStats?.triangles, textureCount: r.memory.textures, geometries: r.memory.geometries, terrainPatches: this.terrain.stats.instances,
       landmarks: this.landmarks.active(), features: this.features.stats(), gait: i.gait, fps: this.fpsAcc?.fps,
       builtKm: this.builtKm, tRange: [this.tMin, this.tMax],
+      segment: i.seg?.id, stopped: i.stop ? { name: i.stop.name, t0: i.stop.t0, t1: i.stop.t1, idle: i.idle } : null, finished: !!i.finished, skipStops: !!this.state.skipStops,
+      buffering: !!this.buffering, nearPendingUnderRunner: i.p ? this.nearPending(i.p.x, i.p.z) : false, unlock: this.unlock,
+      memory: { geometries: r.memory.geometries, textures: r.memory.textures, programs: r.programs?.length, sceneObjects: this._countObjects() },
     };
+  }
+  _countObjects() { let n = 0; this.scene.traverse(() => n++); return n;
   }
 }
 
@@ -271,7 +328,15 @@ window.BA = {
   seek: (t) => app.seek(t), play: () => app.play(), pause: () => app.pause(), setSpeed: (x) => app.setSpeed(x),
   setCamera: (m) => app.setCamera(m), setLook: (y, p) => app.setLook(y, p), setLightMode: (m) => app.setLightMode(m),
   getState: () => app.getState(), renderOnce: () => { app.renderOnce(); return app.getState(); },
-  settle: async (ms = 60000) => { const t0 = performance.now(); while (!app.terrain.settled(app.focusPoints(app.state.t)) || !app.features.settled()) { app.updateScene(app.state.t); if (performance.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 50)); } app.features.sync(); return true; },
+  settle: async (ms = 60000) => { const t0 = performance.now(); await app.cityReady; while (!app.terrain.settled(app.focusPoints(app.state.t)) || !app.features.settled()) { app.updateScene(app.state.t); if (performance.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 50)); } app.features.sync(); return true; },
   exportVideo: (opts) => app.exporter.run(opts), app, decodeLights,
+  seekKm: (km) => app.seekKm(km), setSkipStops: (on) => app.setSkipStops(on), jumpAid: (dir) => app.jumpAid(dir),
+  stops: () => app.course.stops.map(s => ({ name: s.name, km: s.km, t0: s.t0, t1: s.t1, dur: s.dur })),
 };
-app.boot().catch(err => { console.error(err); app.ui?.loading(1, 'Failed to start: ' + (err && err.message || err)); app._rej(err); });
+app.boot().catch(err => {
+  console.error(err);
+  const m = String(err && err.message || err);
+  if (/webgl|context/i.test(m)) app.ui?.fatal('The 3D view could not start: WebGL is not available right now.', 'Try another browser, turn on hardware acceleration, or reload the page.');
+  else app.ui?.fatal('The fly-through could not start.', m);
+  app._rej(err);
+});

@@ -3,18 +3,32 @@ import { twilightPhase } from './astro.js';
 
 const $ = (id) => document.getElementById(id);
 const pad = (n, w = 2) => String(Math.floor(n)).padStart(w, '0');
+const clockStr = (t) => { const c = 6 * 3600 + t; return `${pad(c / 3600 % 24)}:${pad(c / 60 % 60)}:${pad(c % 60)}`; };
+const SUNRISE_T = 4258; // 07:10:58 PDT (sun's upper limb, refraction included)
 const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
 
 export class UI {
   constructor(app) { this.app = app; this._toastT = 0; }
   loading(f, msg) { const b = $('loadBar'); if (b) b.style.width = `${Math.round(f * 100)}%`; if (msg) $('loadMsg').textContent = msg; }
   loaded() { $('loading').classList.add('done'); }
+  /** friendly full-screen message when the app cannot start (no WebGL, failed data) */
+  fatal(msg, detail) {
+    const box = $('loading'); if (!box) return;
+    box.classList.remove('done'); box.classList.add('fatal');
+    $('loadMsg').textContent = msg;
+    let d = $('loadDetail'); if (!d) { d = document.createElement('div'); d.id = 'loadDetail'; d.className = 'ldetail'; box.querySelector('.lbox').appendChild(d); }
+    d.textContent = detail || '';
+    const bar = box.querySelector('.bar'); if (bar) bar.style.display = 'none';
+  }
+  elapsed(t) { return `${Math.floor(t / 3600)}:${pad(t / 60 % 60)}:${pad(t % 60)}`; }
   toast(msg, ms = 2600) { const el = $('toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(this._toastT); this._toastT = setTimeout(() => el.classList.remove('show'), ms); }
 
   build() {
     const app = this.app, st = app.state;
-    const segs = app.landmarks.segments.map(s => s.name).join(' · ');
-    $('segLabel').textContent = `${segs} · km ${app.builtKm.map(r => `${r[0]}–${r[1]}`).join(', ')} of ${(app.course.total / 1000).toFixed(1)}`;
+    this._segId = null;
+    $('btnSkip').onclick = () => app.setSkipStops(!st.skipStops);
+    $('btnPrevAid').onclick = () => app.jumpAid(-1);
+    $('btnNextAid').onclick = () => app.jumpAid(1);
     $('btnPlay').onclick = () => st.playing ? app.pause() : app.play();
     $('btnBack').onclick = (e) => app.seek(st.t - (e.shiftKey ? 120 : 10));
     $('btnFwd').onclick = (e) => app.seek(st.t + (e.shiftKey ? 120 : 10));
@@ -60,6 +74,9 @@ export class UI {
     else if (k === 'h' || k === 'H') { st.hud = !st.hud; $('hud').classList.toggle('hidden', !st.hud); $('compass').classList.toggle('hidden', !st.hud); }
     else if (k === 'r' || k === 'R') app.setLook(0, 0);
     else if (k === 'f' || k === 'F') this.fullscreen();
+    else if (k === '[') app.jumpAid(-1);
+    else if (k === ']') app.jumpAid(1);
+    else if (k === 's' || k === 'S') app.setSkipStops(!st.skipStops);
     else if (k === '?') $('help').classList.toggle('hidden');
     else if (k === 'Escape') { $('help').classList.add('hidden'); }
   }
@@ -93,9 +110,25 @@ export class UI {
       app.seek(app.course.timeAtDistance(d));
     };
     let drag = false;
+    const tip = $('tlTip');
+    const hover = (e) => {
+      const app = this.app, c = app.course;
+      const r = cv.getBoundingClientRect(); const f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      const d = f * c.total, km = d / 1000, t = c.timeAtDistance(d);
+      const stop = c.stops.find(s => Math.abs(s.d - d) < c.total / Math.max(200, r.width) * 4);
+      const place = stop ? `Aid station · ${stop.name} · ${Math.round(stop.dur / 60 * 10) / 10} min` : (km >= c.total / 1000 - 0.05 ? `Finish · ${app.finish.name}` : (app.landmarks.placeAt(km) || app.segmentAt(km).name));
+      const built = app.builtKm.some(([a, b]) => km >= a - 0.01 && km <= b + 0.01);
+      tip.innerHTML = '';
+      const l1 = document.createElement('b'); l1.textContent = `km ${km.toFixed(1)} · ${clockStr(t).slice(0, 5)} PDT`;
+      const l2 = document.createElement('span'); l2.textContent = place + (built ? '' : ' · not built yet');
+      tip.append(l1, l2);
+      tip.style.left = `${Math.min(r.width - 90, Math.max(90, e.clientX - r.left))}px`;
+      tip.classList.add('show');
+    };
     cv.addEventListener('pointerdown', (e) => { drag = true; cv.setPointerCapture(e.pointerId); seekAt(e); });
-    cv.addEventListener('pointermove', (e) => { if (drag) seekAt(e); });
-    cv.addEventListener('pointerup', () => { drag = false; });
+    cv.addEventListener('pointermove', (e) => { hover(e); if (drag) seekAt(e); });
+    cv.addEventListener('pointerleave', () => tip.classList.remove('show'));
+    cv.addEventListener('pointerup', (e) => { drag = false; if (e.pointerType !== 'mouse') tip.classList.remove('show'); });
     cv.addEventListener('keydown', (e) => { if (e.key === 'Home') this.app.seek(this.app.tMin); if (e.key === 'End') this.app.seek(this.app.tMax); });
     new ResizeObserver(() => this.drawProfile()).observe(cv);
   }
@@ -123,7 +156,25 @@ export class UI {
       path(); const grad = g.createLinearGradient(0, 0, 0, h); grad.addColorStop(0, 'rgba(232,163,61,0.85)'); grad.addColorStop(1, 'rgba(212,87,59,0.35)'); g.fillStyle = grad; g.fill();
       g.restore();
     }
+    // segment bands along the top with their numbers
+    g.font = `600 ${9 * dpr}px system-ui, sans-serif`; g.textBaseline = 'top';
+    app.segments.forEach((sg, i) => {
+      const x0 = X(sg.km[0] * 1000), x1 = X(Math.min(c.total, sg.km[1] * 1000));
+      g.fillStyle = i % 2 ? 'rgba(236,230,218,0.10)' : 'rgba(236,230,218,0.20)'; g.fillRect(x0, 0, x1 - x0, 3 * dpr);
+      g.fillStyle = 'rgba(236,230,218,0.04)'; if (i % 2) g.fillRect(x0, 3 * dpr, x1 - x0, h - 3 * dpr);
+      if (x1 - x0 > 14 * dpr) { g.fillStyle = 'rgba(236,230,218,0.55)'; g.fillText(`${i + 1}`, x0 + 3 * dpr, 5 * dpr); }
+    });
+    // sunrise marker
+    { const x = X(c.distanceAt(SUNRISE_T)); g.fillStyle = 'rgba(242,196,109,0.9)'; g.fillRect(x - 0.5 * dpr, 3 * dpr, 1 * dpr, h - 3 * dpr);
+      g.beginPath(); g.arc(x, 9 * dpr, 3 * dpr, 0, Math.PI * 2); g.fill(); }
+    // aid stations (stops from the data) and the finish
+    for (const sp of c.stops) {
+      const x = X(sp.d); g.fillStyle = 'rgba(255,255,255,0.85)'; g.fillRect(x - 0.5 * dpr, 3 * dpr, 1.5 * dpr, h - 3 * dpr);
+      g.beginPath(); g.moveTo(x - 4 * dpr, 3 * dpr); g.lineTo(x + 4 * dpr, 3 * dpr); g.lineTo(x, 9 * dpr); g.closePath(); g.fill();
+    }
+    { const x = X(c.total) - 1 * dpr; g.fillStyle = '#ece6da'; for (let k = 0; k < 4; k++) g.fillRect(x - 5 * dpr + (k % 2) * 2.5 * dpr, 3 * dpr + k * 2.5 * dpr, 2.5 * dpr, 2.5 * dpr); }
     // km ticks every 10 km
+    g.textBaseline = 'alphabetic';
     g.fillStyle = 'rgba(236,230,218,0.5)'; g.font = `${10 * dpr}px system-ui, sans-serif`;
     for (let k = 10; k < c.total / 1000; k += 10) { const x = X(k * 1000); g.fillRect(x, h - 6 * dpr, 1, 6 * dpr); g.fillText(`${k}`, x + 2 * dpr, h - 2 * dpr); }
     this.profile = { w, h, X };
@@ -145,18 +196,27 @@ export class UI {
     $('speedLabel').textContent = `${st.speed}×`;
     $('btnCam').textContent = st.mode === 'chase' ? 'Chase view' : 'First person';
     $('btnLight').textContent = st.light === 'race' ? 'Race light' : 'Daylight (not race-accurate)';
+    $('btnSkip').classList.toggle('on', !!st.skipStops); $('btnSkip').setAttribute('aria-pressed', st.skipStops ? 'true' : 'false');
   }
 
   hud(i) {
     if (!i || !this.app.state.hud && !this.app.exporter.active) { this.drawCursor(); return; }
     const app = this.app, c = app.course, t = i.t;
-    const clock = 6 * 3600 + t; // PDT seconds since midnight
-    $('hClock').textContent = `${pad(clock / 3600 % 24)}:${pad(clock / 60 % 60)}:${pad(clock % 60)}`;
-    $('hElapsed').textContent = `${Math.floor(t / 3600)}:${pad(t / 60 % 60)}:${pad(t % 60)}`;
+    $('hClock').textContent = clockStr(t);
+    $('hElapsed').textContent = this.elapsed(t);
+    // segment in the top bar
+    if (i.seg && i.seg.id !== this._segId) {
+      this._segId = i.seg.id; const n = app.segments.indexOf(i.seg) + 1;
+      $('segLabel').textContent = `Segment ${n} of ${app.segments.length} · ${i.seg.name} · km ${i.seg.km[0]}–${i.seg.km[1]}`;
+    }
+    // status: aid-station stop / finish / buffering
+    const status = this.status(i);
+    $('hStatus').textContent = status; $('hStatus').classList.toggle('hidden', !status);
+    $('buffering').classList.toggle('show', !!app.buffering);
     $('hMi').textContent = (i.d / 1609.344).toFixed(2); $('hKm').textContent = `${(i.d / 1000).toFixed(2)} km`;
     $('hFt').textContent = Math.round(i.ry * 3.28084).toLocaleString('en-US'); $('hM').textContent = `${Math.round(i.ry)} m`;
-    if (i.vel > 0.3) { const sMi = 1609.344 / i.vel, sKm = 1000 / i.vel; $('hPace').textContent = `${Math.floor(sMi / 60)}:${pad(sMi % 60)}/mi`; $('hPaceKm').textContent = `${Math.floor(sKm / 60)}:${pad(sKm % 60)}/km`; }
-    else { $('hPace').textContent = 'stopped'; $('hPaceKm').textContent = ''; }
+    if (i.vel > 0.3 && !i.finished) { const sMi = 1609.344 / i.vel, sKm = 1000 / i.vel; $('hPace').textContent = `${Math.floor(sMi / 60)}:${pad(sMi % 60)}/mi`; $('hPaceKm').textContent = `${Math.floor(sKm / 60)}:${pad(sKm % 60)}/km`; }
+    else { $('hPace').textContent = i.finished ? 'finished' : 'stopped'; $('hPaceKm').textContent = ''; }
     $('hHr').textContent = `${Math.round(c.stream('hr', t))} bpm`;
     const cad = c.stream('cad', t); $('hCad').textContent = cad > 5 ? `${Math.round(cad)} spm` : '–';
     $('hGrade').textContent = `${i.grade >= 0 ? '+' : ''}${i.grade.toFixed(1)}%`;
@@ -169,12 +229,18 @@ export class UI {
     const tb = (gb + 0.32 + 360) % 360;
     $('hHeading').textContent = `${Math.round(tb)}° ${COMPASS[Math.round(tb / 22.5) % 16]}`;
     document.querySelector('#compass .ring').style.transform = `rotate(${-tb}deg)`;
-    $('hPlace').textContent = app.landmarks.placeAt(i.d / 1000) || '';
+    $('hPlace').textContent = (i.finished ? app.finish.name : '') || app.landmarks.placeAt(i.d / 1000) || (i.stop ? i.stop.name : '') || i.seg?.name || '';
     $('hTrail').textContent = c.trailName(i.d) || '';
     const fps = app.fpsAcc?.fps || 0;
     $('hPerf').textContent = `${fps ? fps.toFixed(0) + ' fps · ' : ''}${app.state.quality} · ${Math.round((app.resScale ?? 1) * 100)}% res`;
     $('hNote').textContent = app.state.light === 'day' ? 'Daylight inspection mode: lighting is not race-accurate' : '';
     $('tLabel').textContent = `${$('hClock').textContent} PDT · km ${(i.d / 1000).toFixed(2)}`;
     this.drawCursor();
+  }
+  /** "Aid station · Muir Beach · stopped 1:24" / "Finish · Marinwood · 10:58:51" / '' */
+  status(i) {
+    if (i.finished) return `Finish · ${this.app.finish.name} · ${this.elapsed(this.app.course.duration)}`;
+    if (i.stop) { const e = Math.max(0, i.t - i.stop.t0); return `Aid station · ${i.stop.name} · stopped ${Math.floor(e / 60)}:${pad(e % 60)}`; }
+    return '';
   }
 }

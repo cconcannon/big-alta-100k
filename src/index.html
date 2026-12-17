@@ -29,6 +29,7 @@
     <div class="clock"><span id="hClock">06:00:00</span><span class="ampm">PDT</span></div>
     <div class="place" id="hPlace">Fort Baker</div>
     <div class="trail" id="hTrail"></div>
+    <div class="status hidden" id="hStatus"></div>
     <dl class="stats">
       <div><dt>Elapsed</dt><dd id="hElapsed">0:00:00</dd></div>
       <div><dt>Distance</dt><dd><span id="hMi">0.00</span> mi <small id="hKm">0.00 km</small></dd></div>
@@ -36,9 +37,9 @@
       <div><dt>Pace</dt><dd><span id="hPace">–</span> <small id="hPaceKm"></small></dd></div>
       <div><dt>Heart rate</dt><dd id="hHr">–</dd></div>
       <div><dt>Grade</dt><dd id="hGrade">–</dd></div>
-      <div><dt>Heading</dt><dd id="hHeading">–</dd></div>
-      <div><dt>Cadence</dt><dd id="hCad">–</dd></div>
-      <div class="wide"><dt>Sun</dt><dd><span id="hSun">–</span> <small id="hPhase"></small></dd></div>
+      <div class="opt"><dt>Heading</dt><dd id="hHeading">–</dd></div>
+      <div class="opt"><dt>Cadence</dt><dd id="hCad">–</dd></div>
+      <div class="wide opt"><dt>Sun</dt><dd><span id="hSun">–</span> <small id="hPhase"></small></dd></div>
     </dl>
     <div class="perf" id="hPerf"></div>
     <div class="note" id="hNote"></div>
@@ -55,11 +56,15 @@
         <button id="btnFaster" class="tbtn small" title="Faster (↑)" aria-label="Faster">+</button>
       </div>
       <button id="btnRecenter" class="tbtn small text" title="Recentre view (R)" aria-label="Recentre view">Recentre</button>
+      <button id="btnPrevAid" class="tbtn small" title="Previous aid station ([)" aria-label="Previous aid station">[</button>
+      <button id="btnNextAid" class="tbtn small" title="Next aid station (])" aria-label="Next aid station">]</button>
+      <button id="btnSkip" class="tbtn small text toggle" title="Skip aid-station stops during playback (S)" aria-label="Skip stops" aria-pressed="false">Skip stops</button>
       <span id="tLabel" class="tlabel"></span>
     </div>
-    <div id="timelineWrap"><canvas id="timeline" aria-label="Timeline: click or drag to seek" tabindex="0"></canvas></div>
+    <div id="timelineWrap"><canvas id="timeline" aria-label="Timeline: click or drag to seek" tabindex="0"></canvas><div id="tlTip" role="tooltip"></div></div>
   </footer>
   <div id="toast" role="status"></div>
+  <div id="buffering" role="status" aria-live="polite"><i></i>Loading terrain…</div>
   <div id="loading"><div class="lbox"><div class="ltitle">Big Alta 100K</div><div class="lsub" id="loadMsg">Loading terrain…</div><div class="bar"><i id="loadBar"></i></div></div></div>
   <div id="help" class="panel hidden" role="dialog" aria-label="Help">
     <h2>Controls</h2>
@@ -71,7 +76,9 @@
       <li><kbd>L</kbd> race light / daylight inspection</li>
       <li><kbd>H</kbd> hide the HUD, <kbd>R</kbd> recentre view, <kbd>F</kbd> fullscreen</li>
       <li>Drag to look around (orbits the runner in chase view); wheel or pinch to zoom the chase camera</li>
-      <li>Click or drag the elevation profile to seek. The hatched part of the course has not been built yet.</li>
+      <li><kbd>[</kbd> <kbd>]</kbd> previous / next aid station, <kbd>S</kbd> skip aid-station stops during playback</li>
+      <li>Click or drag the elevation profile to seek; hover it for km, time and place. Bands along the top are the eight segments; white ticks are aid stations, the gold one is sunrise. The hatched part of the course has not been built yet.</li>
+      <li>Links can start anywhere: <code>?km=36&amp;cam=first&amp;speed=5&amp;light=race</code></li>
     </ul>
     <p class="fine">Terrain: USGS 3DEP 1 m lidar and 10 m DEM. Imagery: USDA NAIP colour-matched to Sentinel-2 (24 Mar 2026). Trees: Meta/WRI canopy height. Roads, trails, buildings: Overture Maps (OpenStreetMap). Track: the runner's GPS, map-matched. Sun and stars computed for the actual date and time.</p>
     <button class="pill" id="btnHelpClose">Close</button>
@@ -79,16 +86,19 @@
   <div id="exportPanel" class="panel hidden" role="dialog" aria-label="Export video">
     <h2>Export video</h2>
     <div class="grid">
-      <label>From <input id="exFrom" type="text" inputmode="decimal" value="0"> <small>km</small></label>
-      <label>To <input id="exTo" type="text" inputmode="decimal" value="10.4"> <small>km</small></label>
-      <label>Speed <select id="exSpeed"><option value="10">10×</option><option value="30">30×</option><option value="60" selected>60×</option><option value="120">120×</option><option value="240">240×</option></select></label>
+      <label class="span2">Range <select id="exPreset"><option value="segment">Current segment</option><option value="course">Whole course (built part)</option><option value="km">Custom km range</option><option value="time">Custom time range</option></select></label>
+      <label><span id="exFromL">From</span> <input id="exFrom" type="text" inputmode="decimal" value="0"> <small id="exFromU">km</small></label>
+      <label><span id="exToL">To</span> <input id="exTo" type="text" inputmode="decimal" value="10.4"> <small id="exToU">km</small></label>
+      <label>Speed <select id="exSpeed"><option value="1">1×</option><option value="2">2×</option><option value="5" selected>5×</option><option value="10">10×</option><option value="20">20×</option><option value="30">30×</option><option value="60">60×</option><option value="120">120×</option><option value="240">240×</option><option value="480">480×</option></select></label>
       <label>Resolution <select id="exRes"><option value="1280x720" selected>1280 × 720</option><option value="1920x1080">1920 × 1080</option></select></label>
       <label>Frame rate <select id="exFps"><option value="30" selected>30 fps</option><option value="60">60 fps</option></select></label>
       <label>Camera <select id="exCam"><option value="chase">Chase</option><option value="first">First person</option></select></label>
       <label>Light <select id="exLight"><option value="race">Race light</option><option value="day">Daylight</option></select></label>
       <label class="chk"><input id="exHud" type="checkbox" checked> Burn in HUD</label>
+      <label class="chk"><input id="exSkip" type="checkbox"> Skip aid-station stops</label>
     </div>
     <div class="exinfo" id="exInfo"></div>
+    <div class="exwarn" id="exWarn"></div>
     <div class="bar"><i id="exBar"></i></div>
     <div class="exrow">
       <button class="pill accent" id="btnExStart">Render video</button>
