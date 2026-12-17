@@ -101,28 +101,34 @@ export class CameraRig {
     const px = p.x, pz = p.z;
     const dist = 6.5 * this.zoom, height = 2.6 * Math.sqrt(this.zoom);
     const target = new THREE.Vector3(px, runnerY + 1.15, pz);
-    // course-line anchor `dist` metres of arc behind, averaged over +-2.5 m of arc; before the start, extrapolate
-    let ax = 0, az = 0, wsum = 0;
+    // course-line anchor `dist` metres of arc behind the runner. Heading = smoothed runner minus smoothed
+    // anchor, both averaged over a centred window of race time (0.45 s of wall time, at least 0.8 s), so the
+    // view follows the trail through switchbacks without copying every wiggle of the 2 m track.
+    const sig = Math.max(0.8, 0.45 * s);
+    // above 5x the anchor slides further back along the trail (the heading then spans more of each wiggle)
+    const arcBack = dist * Math.max(1, Math.sqrt(s / 5));
+    let ax = 0, az = 0, rx = 0, rz = 0, wsum = 0;
     for (const [k, w] of GK) {
-      const dd = d - dist + k * 1.25;
-      const q = c.at(Math.max(0, dd), this._b);
-      const ex = Math.min(0, dd); // metres before the start line
+      const dk = c.distanceAt(Math.min(c.duration, Math.max(0, t + k * sig)));
+      const r = c.at(dk, this._b); rx += r.x * w; rz += r.z * w;
+      const dd = dk - arcBack, q = c.at(Math.max(0, dd), this._b);
+      const ex = Math.min(0, dd); // metres before the start line: extrapolate along the first heading
       ax += (q.x + q.hx * ex) * w; az += (q.z + q.hz * ex) * w; wsum += w;
     }
-    ax /= wsum; az /= wsum;
-    let hx = px - ax, hz = pz - az; let chord = Math.hypot(hx, hz);
+    ax /= wsum; az /= wsum; rx /= wsum; rz /= wsum;
+    let hx = rx - ax, hz = rz - az; let chord = Math.hypot(hx, hz) * dist / arcBack;
     if (chord < 0.3) { hx = p.hx; hz = p.hz; chord = 0.3; } else { hx /= chord; hz /= chord; }
-    // high playback speeds: blend toward the time-smoothed heading (0.3 s of wall time)
-    const wS = smooth(40, 200, s);
+    // high playback speeds (20x to 100x): blend toward the time-smoothed course heading (0.6 s of wall time)
+    const wS = smooth(20, 100, s);
     let horiz = chord;
     if (wS > 0) {
-      const sf = this.smoothFrame(t, speed, 0.3 * s);
+      const sf = this.smoothFrame(t, speed, 0.6 * s);
       hx = hx * (1 - wS) + sf.fx * wS; hz = hz * (1 - wS) + sf.fz * wS; const l = Math.hypot(hx, hz) || 1; hx /= l; hz /= l;
       horiz = chord * (1 - wS) + dist * wS;
     }
-    horiz = Math.max(horiz, 0.6 * dist); // hairpins: never closer than 60% of the chase distance
+    horiz = Math.min(1.2 * dist, Math.max(horiz, 0.6 * dist)); // hairpins: never closer than 60% of the chase distance
     // canopy: how much the corridor rule applies (cover at the runner and at the anchor)
-    const cover = Math.max(this.canopy(px, pz), this.canopy(ax, az));
+    const cover = Math.max(this.canopy(px, pz), this.canopy(px - hx * horiz, pz - hz * horiz));
     const wC = smooth(0.2, 0.4, cover);
     // orbit by the user's yaw / pitch around the runner
     const bx = -hx, bz = -hz, cy = Math.cos(yawR), sy = Math.sin(yawR);
