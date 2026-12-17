@@ -168,7 +168,7 @@ function cluster(P, rr, env, n, lr, leaf, detail, o = {}) {
     P.push(lobe({ r, x: env.x + Math.cos(a) * rxz * env.ex * rf * j, y: env.y + yv * env.ey * rf * j, z: env.z + Math.sin(a) * rxz * env.ez * rf * j,
       sx: 1, sy: o.sy ?? 0.85, sz: 1, yaw: rr() * 6.28, amp: o.amp ?? 0.28, detail, c: pick(leaf, i + 1), env: shade, flower: o.flower }, rr));
   }
-  if (o.core !== false) P.push(lobe({ r: 1, x: env.x, y: env.y, z: env.z, sx: env.ex * 0.72, sy: env.ey * 0.72, sz: env.ez * 0.72, amp: 0.2, detail: 0, c: leaf[0], env: shade, flower: o.flower }, rr));
+  if (o.core !== false) P.push(lobe({ r: 1, x: env.x, y: env.y, z: env.z, sx: env.ex * 0.74, sy: env.ey * 0.74, sz: env.ez * 0.74, amp: 0.22, detail: o.coreDetail ?? 0, c: leaf[0], env: shade, flower: o.flower }, rr));
 }
 /** keep foliage inside the pipeline's crown contract (pipeline/forest.py CROWN_EXT / CROWN_BASE):
  *  horizontal extent <= ext (units of r), lowest foliage >= base (units of h) */
@@ -180,6 +180,8 @@ function fit(P, ext, base) {
   for (const g of P) { const p = g.attributes.position, a = g.attributes.aPart; for (let i = 0; i < p.count; i++) if (a.getX(i) > 0.5) { p.setX(i, p.getX(i) * sx); p.setZ(i, p.getZ(i) * sx); p.setY(i, top - (top - p.getY(i)) * sy); } }
   return P;
 }
+// median crown radius / height per species in the built data (r/h; instances scale x, z by r and y by h)
+const ASP = { b: 0.32, m: 0.28, o: 0.45, a: 0.36, w: 0.47, e: 0.38, c: 0.43, p: 0.29 };
 // crown contract from pipeline/forest.py, less a small margin
 const EXT = { r: 1.08, d: 0.94, b: 1.01, m: 0.97, o: 1.06, a: 0.82, w: 1.01, e: 0.61, c: 0.81, p: 0.70 };
 const BASE = { r: 0.15, d: 0.19, b: 0.35, m: 0.44, o: 0.37, a: 0.21, w: 0.32, e: 0.38, c: 0.36, p: 0.45 };
@@ -189,7 +191,7 @@ const BASE = { r: 0.15, d: 0.19, b: 0.35, m: 0.44, o: 0.37, a: 0.21, w: 0.32, e:
  *  (hi), or a stack of drooping discs (mid); shaded as one cone */
 function conifer(lod, r, y0, y1, taper, rad0, leaf, tiers, sprays, thick, droop, k) {
   const P = [], env = { kind: 'cone', ya: y1 + 0.05, yb: y0 - 0.05, R: rad0 * 1.05 };
-  const nt = lod ? Math.max(4, Math.round(tiers / 2)) : tiers;
+  const nt = lod ? Math.max(4, Math.round(tiers / 2.6)) : tiers;
   for (let t = 0; t < nt; t++) {
     const f = t / (nt - 1), y = y0 + f * (y1 - y0), R = (1 - f * taper) * rad0 * (0.85 + r() * 0.3);
     const dr = droop * (0.6 + 0.6 * (1 - f)); // lower branches hang more
@@ -220,7 +222,8 @@ function douglas(lod, r) {
 /** broadleaf crown: one or more rounded masses over the stems */
 function broad(lod, r, envs, leaf, k, o = {}) {
   const P = [], shade = o.shade;
-  for (const e of envs) cluster(P, r, e, lod ? e.nm ?? 5 : e.n, lod ? e.lr * 1.25 : e.lr, leaf, lod ? 0 : 1, { shade: shade || e, sy: e.sy, yMin: e.yMin, core: e.core });
+  // instances are scaled by (r, h, r): a lobe that should be round in metres has sy = r/h (species median)
+  for (const e of envs) cluster(P, r, e, lod ? e.nm ?? 3 : e.n, lod ? e.lr * 1.4 : e.lr, leaf, lod ? 0 : 1, { shade: shade || e, sy: (e.sy ?? 0.85) * ASP[k], yMin: e.yMin, core: e.core, coreDetail: lod ? 0 : 1 });
   return fit(P, EXT[k], BASE[k]);
 }
 function bay(lod, r) {
@@ -229,9 +232,9 @@ function bay(lod, r) {
   for (let k = 0; k < (lod ? 2 : 3); k++) { const a = k * 2.1 + r(); P.push(trunk(0.5, 0.06, 0.03, A.bayBark, r, (0.18 + r() * 0.12) * (k % 2 ? 1 : -1), Math.cos(a) * 0.05, Math.sin(a) * 0.05, lod ? 4 : 6, lod ? 1 : 2)); }
   const shade = { x: 0, y: 0.64, z: 0, ex: 0.95, ey: 0.36, ez: 0.95 };
   return finish(P.concat(broad(lod, r, [
-    { x: 0, y: 0.7, z: 0, ex: 0.62, ey: 0.3, ez: 0.62, n: 7, nm: 4, lr: 0.46 },
-    { x: 0.42, y: 0.58, z: 0.18, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 2, lr: 0.55, core: false },
-    { x: -0.36, y: 0.6, z: -0.3, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 2, lr: 0.55, core: false },
+    { x: 0, y: 0.7, z: 0, ex: 0.62, ey: 0.3, ez: 0.62, n: 7, nm: 3, lr: 0.46 },
+    { x: 0.42, y: 0.58, z: 0.18, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 1, lr: 0.55, core: false },
+    { x: -0.36, y: 0.6, z: -0.3, ex: 0.45, ey: 0.24, ez: 0.45, n: 3, nm: 1, lr: 0.55, core: false },
   ], A.bayLeaf, 'b', { shade })));
 }
 function madrone(lod, r) {
@@ -242,12 +245,12 @@ function madrone(lod, r) {
     P.push(trunk(0.32, 0.065, 0.05, A.madBark, r, 0.28 * s, 0, 0, lod ? 4 : 7, lod ? 1 : 2, 0.08));
     if (!lod) P.push(trunk(0.3, 0.05, 0.025, A.madBark, r, -0.1 * s, -Math.sin(0.28 * s) * 0.32, 0, 6, 2, 0.08).translate(0, 0.3, 0));
   }
-  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.72, z: 0, ex: 0.85, ey: 0.27, ez: 0.85, n: 10, nm: 6, lr: 0.39, sy: 0.8 }], A.madLeaf, 'm')));
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.72, z: 0, ex: 0.85, ey: 0.27, ez: 0.85, n: 10, nm: 4, lr: 0.39, sy: 0.8 }], A.madLeaf, 'm')));
 }
 function alder(lod, r) {
   // pale straight stem, open airy crown of fresh spring leaves (fewer, separated lobes)
   const P = [trunk(0.85, 0.06, 0.02, A.alBark, r, 0, 0, 0, lod ? 4 : 7, lod ? 1 : 3, 0.1)];
-  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.62, z: 0, ex: 0.7, ey: 0.36, ez: 0.7, n: 9, nm: 5, lr: 0.36, yMin: -0.6, core: lod ? undefined : false }], A.alLeaf, 'a')));
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.62, z: 0, ex: 0.7, ey: 0.36, ez: 0.7, n: 9, nm: 3, lr: 0.36, yMin: -0.6 }], A.alLeaf, 'a')));
 }
 function eucalyptus(lod, r) {
   // blue gum: tall pale bole, open irregular crown of separate pendulous clumps
@@ -255,9 +258,9 @@ function eucalyptus(lod, r) {
   if (!lod) P.push(trunk(0.25, 0.018, 0.01, A.euBark, r, 0.35), trunk(0.25, 0.018, 0.01, A.euBark, r, -0.4));
   const shade = { x: 0, y: 0.72, z: 0, ex: 0.6, ey: 0.26, ez: 0.6 };
   return finish(P.concat(broad(lod, r, [
-    { x: 0.02, y: 0.86, z: 0, ex: 0.36, ey: 0.15, ez: 0.36, n: 4, nm: 2, lr: 0.48, sy: 1.15 },
-    { x: -0.3, y: 0.72, z: 0.12, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 2, lr: 0.5, sy: 1.2, core: false },
-    { x: 0.28, y: 0.7, z: -0.16, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 2, lr: 0.5, sy: 1.2, core: false },
+    { x: 0.02, y: 0.86, z: 0, ex: 0.36, ey: 0.15, ez: 0.36, n: 4, nm: 1, lr: 0.48, sy: 1.15 },
+    { x: -0.3, y: 0.72, z: 0.12, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 1, lr: 0.5, sy: 1.2, core: false },
+    { x: 0.28, y: 0.7, z: -0.16, ex: 0.3, ey: 0.14, ez: 0.3, n: 4, nm: 1, lr: 0.5, sy: 1.2, core: false },
     { x: 0.1, y: 0.56, z: 0.3, ex: 0.24, ey: 0.11, ez: 0.24, n: 3, nm: 1, lr: 0.55, sy: 1.2, core: false },
   ], A.euLeaf, 'e', { shade })));
 }
@@ -267,8 +270,8 @@ function cypress(lod, r) {
   if (!lod) P.push(trunk(0.35, 0.035, 0.02, A.cyBark, r, -0.6, 0.02, 0));
   const shade = { x: 0.15, y: 0.66, z: 0, ex: 0.8, ey: 0.3, ez: 0.62 };
   return finish(P.concat(broad(lod, r, [
-    { x: 0.08, y: 0.56, z: 0, ex: 0.72, ey: 0.13, ez: 0.55, n: 5, nm: 2, lr: 0.36, sy: 0.6 },
-    { x: 0.2, y: 0.7, z: 0.04, ex: 0.62, ey: 0.12, ez: 0.48, n: 4, nm: 2, lr: 0.38, sy: 0.6, core: false },
+    { x: 0.08, y: 0.56, z: 0, ex: 0.72, ey: 0.13, ez: 0.55, n: 5, nm: 1, lr: 0.36, sy: 0.6 },
+    { x: 0.2, y: 0.7, z: 0.04, ex: 0.62, ey: 0.12, ez: 0.48, n: 4, nm: 1, lr: 0.38, sy: 0.6, core: false },
     { x: 0.3, y: 0.83, z: -0.04, ex: 0.46, ey: 0.1, ez: 0.38, n: 4, nm: 1, lr: 0.42, sy: 0.6, core: false },
   ], A.cyLeaf, 'c', { shade })));
 }
@@ -277,7 +280,7 @@ function pine(lod, r) {
   const P = [trunk(0.55, 0.05, 0.025, A.piBark, r, 0, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
   const shade = { x: 0, y: 0.72, z: 0, ex: 0.7, ey: 0.26, ez: 0.7 };
   return finish(P.concat(broad(lod, r, [
-    { x: 0, y: 0.75, z: 0, ex: 0.5, ey: 0.2, ez: 0.5, n: 6, nm: 3, lr: 0.47 },
+    { x: 0, y: 0.75, z: 0, ex: 0.5, ey: 0.2, ez: 0.5, n: 6, nm: 2, lr: 0.47 },
     { x: 0.3, y: 0.68, z: 0.12, ex: 0.32, ey: 0.15, ez: 0.32, n: 3, nm: 1, lr: 0.55, core: false },
     { x: -0.28, y: 0.7, z: -0.14, ex: 0.32, ey: 0.15, ez: 0.32, n: 3, nm: 1, lr: 0.55, core: false },
   ], A.piLeaf, 'p', { shade })));
@@ -286,11 +289,11 @@ function oak(lod, r) {
   // coast live oak: broad dense rounded crown on a short leaning trunk with spreading limbs
   const P = [trunk(0.42, 0.07, 0.04, A.oakBark, r, 0.15, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
   if (!lod) P.push(trunk(0.3, 0.035, 0.02, A.oakBark, r, -0.7, 0.03, 0).translate(0, 0.25, 0), trunk(0.3, 0.035, 0.02, A.oakBark, r, 0.9, 0.05, 0).translate(0, 0.22, 0));
-  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.64, z: 0, ex: 0.92, ey: 0.32, ez: 0.88, n: 11, nm: 6, lr: 0.36, sy: 0.8 }], A.oakLeaf, 'o')));
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.64, z: 0, ex: 0.92, ey: 0.32, ez: 0.88, n: 11, nm: 4, lr: 0.36, sy: 0.8 }], A.oakLeaf, 'o')));
 }
 function willow(lod, r) {
   const P = [trunk(0.35, 0.04, 0.02, A.wilBark, r, 0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3), trunk(0.35, 0.04, 0.02, A.wilBark, r, -0.3, 0, 0, lod ? 4 : 6, lod ? 1 : 3)];
-  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.6, z: 0, ex: 0.92, ey: 0.32, ez: 0.82, n: 10, nm: 5, lr: 0.37, sy: 0.9 }], A.wilLeaf, 'w')));
+  return finish(P.concat(broad(lod, r, [{ x: 0, y: 0.6, z: 0, ex: 0.92, ey: 0.32, ez: 0.82, n: 10, nm: 3, lr: 0.37, sy: 0.9 }], A.wilLeaf, 'w')));
 }
 const BUILD = { r: redwood, d: douglas, b: bay, m: madrone, o: oak, a: alder, w: willow, e: eucalyptus, c: cypress, p: pine };
 const FAR = {

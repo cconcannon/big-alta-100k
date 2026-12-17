@@ -22,8 +22,8 @@ const POSTS = [[37.829, 37.8375, -122.4825, -122.4715], [37.8295, 37.8365, -122.
 const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b => la > b[0] && la < b[1] && lo > b[2] && lo < b[3]); };
 
 const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu', CEAN = SHRUB_SP.indexOf('n');
-const NEAR_MAX_R = 60;                                              // detailed crowns only within this distance
-const NEAR_BUDGET = 400, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instances in the view cone
+const NEAR_MAX_R = 55;                                              // detailed crowns only within this distance
+const NEAR_BUDGET = 320, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instances in the view cone
 const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
 const FAR_R = 3200, SHRUB_FAR = 150;
@@ -34,7 +34,10 @@ const hash = (x, z) => { let n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453
 
 // corridor lift + per-instance tint for the Lambert vegetation material
 function patchVeg(mat) {
-  mat.onBeforeCompile = (sh) => {
+  mat.onBeforeCompile = (sh, renderer) => {
+    // keep the shared built-in material patch (sunshadow.js patchBuiltinMaterials: sun gated by the
+    // terrain horizon, sky light by sky visibility) that this per-material hook would otherwise replace
+    THREE.Material.prototype.onBeforeCompile.call(mat, sh, renderer);
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
 attribute float aPart;
 attribute vec4 aTrail;`).replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
@@ -70,6 +73,7 @@ export class Features {
     this.blocks = new Map(); // name -> {state, obj, veg}
     this.bridges = new Footbridges(app); this.group.add(this.bridges.group);
     this.key = '';
+    this.shadowCull = true; // (debug) false: every caster instance goes to the sun shadow pass, as before round 2
     const TG = treeGeometries(TREE_SP), SG = shrubGeometries(SHRUB_SP);
     const mk = (geo, cap, castShadow, mat) => {
       const g = new THREE.BufferGeometry();
@@ -244,7 +248,7 @@ export class Features {
       // margin: quantisation of target (8 m) and of the sun direction (1/60 rad over ~150 m), plus 4 m
       SX = { ax, ay, cx: c.dot(ax), cy: c.dot(ay), R: Rs + SN * 0.9 + 3 + 4 };
     }
-    const key = `${cx},${cz},${pitchDown ? 'd' : yawQ},${Math.round(hfov * 50)},${this.blocks.size},${sk}`;
+    const key = `${cx},${cz},${pitchDown ? 'd' : yawQ},${Math.round(hfov * 50)},${this.blocks.size},${sk},${this.shadowCull}`;
     if (key === this.key) return;
     this.key = key;
     const fa = yawQ * Math.PI / 8, fx = Math.sin(fa), fz = -Math.cos(fa);
@@ -285,9 +289,11 @@ export class Features {
     // per mesh: shadow casters fill from the front, the rest from the back; compacted afterwards
     const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]), tb = this.tm.map(() => [0, 0, 0]), sb = this.sm.map(() => [0, 0]);
     const inSh = (x, y, z, h, r) => {
-      if (!SX) return true;
+      if (!SX || !this.shadowCull) return true;
+      // the plant spans base .. base + (h + 6.5 m corridor lift) * up in shadow space, widened by its crown radius
       const px = x * SX.ax.x + y * SX.ax.y + z * SX.ax.z - SX.cx, py = x * SX.ay.x + y * SX.ay.y + z * SX.ay.z - SX.cy;
-      return Math.abs(px) < SX.R + r + h * Math.abs(SX.ax.y) && Math.abs(py) < SX.R + r + h * Math.abs(SX.ay.y) + 6.5; // + corridor lift
+      const H = h + 6.5, ex = H * SX.ax.y, ey = H * SX.ay.y;
+      return px + Math.max(0, ex) + r > -SX.R && px + Math.min(0, ex) - r < SX.R && py + Math.max(0, ey) + r > -SX.R && py + Math.min(0, ey) - r < SX.R;
     };
     const slot = (m, cnt, bc, sp, l, sh) => sh ? cnt[sp][l]++ : m.userData.cap - 1 - bc[sp][l]++;
     const put = (m, i, x, y, z, sx, sy, yaw, tint, ti, tr) => {

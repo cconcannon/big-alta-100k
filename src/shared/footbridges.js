@@ -35,8 +35,12 @@ export class Footbridges {
     const pts = [];
     for (let i = 0; i <= n; i++) {
       const p = c.at(a0 + (a1 - a0) * i / n, {});
-      // deck top at the span profile (linear y0 -> y1 inside the span; the course height is that profile)
-      pts.push({ x: p.x, y: p.y, z: p.z, nx: -p.hz, nz: p.hx });
+      // deck top at the span profile (the course height inside a span is that profile)
+      // never below the terrain across the deck (the burned road / trail bench at the abutments can sit a
+      // few cm above the span profile and would poke through the planks)
+      let y = p.y; const T = this.app.terrain;
+      if (T.hasNearAt?.(p.x, p.z)) for (const f of [-0.45, 0, 0.45]) y = Math.max(y, T.heightAt(p.x - p.hz * f * s.w, p.z + p.hx * f * s.w) + 0.03);
+      pts.push({ x: p.x, y, z: p.z, nx: -p.hz, nz: p.hx });
     }
     const hw = s.w / 2;
     for (let i = 0; i < n; i++) {
@@ -65,12 +69,14 @@ export class Footbridges {
     m.castShadow = true; m.receiveShadow = true; m.name = `footbridge_${s.d0}`;
     return m;
   }
+  /** built only once the near terrain under both ends is resident, so the deck never depends on load order */
+  ready(s) { const T = this.app.terrain, c = this.app.course; return [s.d0 - 0.6, s.d1 + 0.6].every(d => { const q = c.at(d, {}); return T.hasNearAt?.(q.x, q.z) ?? true; }); }
   /** p: runner position (pure function of t) */
   update(p) {
     if (!p) return;
     this.spans.forEach((s, i) => {
       const q = this.centres[i], d = Math.hypot(q.x - p.x, q.z - p.z), m = this.built.get(i);
-      if (!m && d < BUILD_R) { const nm = this.build(s); this.built.set(i, nm); this.group.add(nm); }
+      if (!m && d < BUILD_R && this.ready(s)) { const nm = this.build(s); this.built.set(i, nm); this.group.add(nm); }
       else if (m && d > BUILD_R * 1.25) { this.group.remove(m); m.geometry.dispose(); this.built.delete(i); }
     });
   }
