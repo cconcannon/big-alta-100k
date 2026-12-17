@@ -250,7 +250,7 @@ class App {
   lightEnv(t, d, sky) {
     const c = this.course, sd = sky.sunDir, up = sky.sunAlt > -1;
     let sv = 0, cc = 0, n = 0;
-    for (const k of [-60, -30, 0, 30, 60]) {
+    for (const k of [-120, -80, -40, 0, 40, 80, 120]) {
       const q = c.at(Math.min(c.total, Math.max(0, d + k)));
       sv += up ? SunShadow.cpuSunVis(this.terrain, q.x, q.z, sd) : 0;
       cc += this.features.canopyCover?.(q.x, q.z) ?? 0; n++;
