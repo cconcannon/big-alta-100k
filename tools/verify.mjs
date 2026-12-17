@@ -23,9 +23,9 @@ catch (e) { ok('sun_table', false, { error: String(e.stdout || e) }); }
   walk(path.join(root, 'dist'));
   ok('dist_file_types', bad.length === 0, { files, MiB: +(bytes / 1048576).toFixed(1), extensions: hist, unservable: bad.slice(0, 10) });
 }
-const srv = await serve(8651);
+const srv = await serve(0);
 const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'] });
-const BASE = 'http://localhost:8651/';
+const BASE = `http://localhost:${srv.address().port}/`;
 const watch = (page) => {
   const errors = [], external = [];
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });

@@ -30,14 +30,15 @@ if (opt('quick')) shots = shots.filter(s => ['t0000_chase', 't0420_first', 'look
 if (opt('views')) shots = String(opt('views')).split(';').map(v => { const [name, t, cam, yaw, pitch, light] = v.split(':'); return { name, t: +t, cam: cam || 'first', yaw: +(yaw || 0), pitch: +(pitch || 0), light: light || 'race' }; });
 if (only) shots = shots.filter(s => only.some(o => s.name.includes(o)));
 
-const srv = await serve(8650);
+const srv = await serve(0);
+const ORIGIN = `http://localhost:${srv.address().port}/`;
 const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--enable-webgl'] });
 const page = await browser.newPage({ viewport: { width: W, height: H } });
 const logs = [], external = [];
 page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') logs.push(`${m.type()}: ${m.text()}`); });
 page.on('pageerror', e => logs.push('pageerror: ' + e.message));
-page.on('request', r => { if (!r.url().startsWith('http://localhost:8650/') && !r.url().startsWith('blob:') && !r.url().startsWith('data:')) external.push(r.url()); });
-await page.goto(`http://localhost:8650/index.html?test=1&quality=${opt('quality', 'medium')}`);
+page.on('request', r => { if (!r.url().startsWith(ORIGIN) && !r.url().startsWith('blob:') && !r.url().startsWith('data:')) external.push(r.url()); });
+await page.goto(`${ORIGIN}index.html?test=1&quality=${opt('quality', 'medium')}`);
 await page.waitForFunction(() => window.BA && window.BA.app && window.BA.app.terrain, null, { timeout: 120000 });
 await page.evaluate(() => window.BA.ready);
 await page.evaluate(() => { window.BA.app.autoScale = false; });
