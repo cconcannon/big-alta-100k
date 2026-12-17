@@ -55,14 +55,22 @@ export class CameraRig {
     const s = Math.max(1, speed);
     const ahead = Math.min(120, 7 + 3.2 * Math.sqrt(s) + s * 0.15);
     // direction: average of course tangents over [d - w/2, d + ahead]
-    const v = [];
-    const back = ahead * 0.35;
+    // Tangents along the window, unwrapped against each other. Samples that have turned away
+    // from the runner's own heading by 150 deg or more (the far leg of a hairpin) get 3 % weight: averaged in, they swung the
+    // view half-way round, into the hillside, for about a second at every switchback.
+    const back = ahead * 0.35, ang = [], wt = [];
+    let prev = Math.atan2(p.hx, p.hz);
+    const a0 = prev;
     for (let k = 0; k <= 10; k++) {
       const dd = d - back + (ahead + back) * k / 10;
       const q = c.at(Math.max(0, Math.min(c.total, dd)), this._b);
-      v.push(q.hx, q.hz, 1 - Math.abs(k / 10 - 0.45));
+      let a = Math.atan2(q.hx, q.hz), da = a - prev; da = ((da + 3 * Math.PI) % (2 * Math.PI)) - Math.PI;
+      prev = k === 0 ? a0 + (((a - a0 + 3 * Math.PI) % (2 * Math.PI)) - Math.PI) : prev + da;
+      ang.push(prev); wt.push(1 - Math.abs(k / 10 - 0.45));
     }
-    const [fx, fz] = meanDir(v);
+    let acc = 0, ws = 0;
+    for (let k = 0; k <= 10; k++) { const dev = ang[k] - a0, w = wt[k] * (0.03 + 0.97 * Math.max(0, Math.cos(Math.min(Math.PI / 2, 0.6 * Math.abs(dev)))) ** 2); acc += ang[k] * w; ws += w; }
+    const m = ws > 1e-6 ? acc / ws : a0, fx = Math.sin(m), fz = Math.cos(m);
     const a = c.at(Math.max(0, d - 4), this._b).y, b = c.at(Math.min(c.total, d + ahead), this._b).y;
     const sl = (b - a) / (ahead + 4);
     return { d, x: p.x, y: p.y, z: p.z, fx, fz, slope: sl };
