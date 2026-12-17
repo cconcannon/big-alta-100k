@@ -14,14 +14,19 @@ export class Course {
     // cumulative gait cycles (one cycle = two steps) for a phase-continuous run cycle
     const cad = this.s.cad; this.cycles = new Float64Array(cad.length);
     for (let i = 1; i < cad.length; i++) this.cycles[i] = this.cycles[i - 1] + (cad[i - 1] + cad[i]) / 2 / 120;
-    // per-node smoothed heading (grid bearing) for cameras: tangent from +-6 m
-    this.HX = new Float32Array(this.n); this.HZ = new Float32Array(this.n);
-    const k = Math.max(1, Math.round(6 / this.ds));
-    for (let i = 0; i < this.n; i++) {
-      const a = Math.max(0, i - k), b = Math.min(this.n - 1, i + k);
-      let dx = this.X[b] - this.X[a], dz = this.Z[b] - this.Z[a]; const l = Math.hypot(dx, dz) || 1;
-      this.HX[i] = dx / l; this.HZ[i] = dz / l;
-    }
+    // per-node heading (grid bearing): tangent from +-6 m for cameras (HX, HZ) and from +-2 m for the runner's
+    // body (BX, BZ), which has to face along the trail through switchbacks tighter than the camera window
+    const tangent = (w) => {
+      const X = new Float32Array(this.n), Z = new Float32Array(this.n), k = Math.max(1, Math.round(w / this.ds));
+      for (let i = 0; i < this.n; i++) {
+        const a = Math.max(0, i - k), b = Math.min(this.n - 1, i + k);
+        const dx = this.X[b] - this.X[a], dz = this.Z[b] - this.Z[a], l = Math.hypot(dx, dz);
+        if (l > 1e-3) { X[i] = dx / l; Z[i] = dz / l; } else if (i) { X[i] = X[i - 1]; Z[i] = Z[i - 1]; } else X[i] = 1;
+      }
+      return [X, Z];
+    };
+    [this.HX, this.HZ] = tangent(6);
+    [this.BX, this.BZ] = tangent(2);
     this.stops = this.computeStops();
   }
   /** Stops from the 1 Hz `moving` stream: contiguous not-moving runs of >= minS seconds, merged when
@@ -103,6 +108,9 @@ export class Course {
     out.hx = this.HX[i] + (this.HX[i + 1] - this.HX[i]) * f;
     out.hz = this.HZ[i] + (this.HZ[i + 1] - this.HZ[i]) * f;
     const l = Math.hypot(out.hx, out.hz) || 1; out.hx /= l; out.hz /= l;
+    out.bx = this.BX[i] + (this.BX[i + 1] - this.BX[i]) * f;
+    out.bz = this.BZ[i] + (this.BZ[i + 1] - this.BZ[i]) * f;
+    const m = Math.hypot(out.bx, out.bz); if (m > 0.05) { out.bx /= m; out.bz /= m; } else { out.bx = out.hx; out.bz = out.hz; }
     out.surf = this.surf[i];
     out.i = i;
     return out;

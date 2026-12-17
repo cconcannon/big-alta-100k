@@ -132,10 +132,13 @@ uniform vec4 uLocalP[16]; uniform vec4 uLocalC[16]; // world pos + range; rgb*I 
 uniform float uHaze;      // extinction (1/m) at sea level
 uniform float uTime;
 uniform float uDetail;
+uniform float uDetailR;   // procedural detail radius (m), by quality
 uniform vec3 uGroundE;    // pre-exposed ground-reflected irradiance (rho * E_horizontal), 0 at night
 uniform float uCanopyNear; // canopy cover around the runner (contract 2), 0..1
+uniform vec3 uCanopyFill;  // pre-exposed diffuse light under full crown cover (leaf transmission + scattering, lighting.js)
 uniform float uDayF;      // 0 night .. 1 day
 uniform highp sampler2D tTrail; uniform vec4 uTrail; // course surface map: x0, z0, size (1 m texels), valid
+uniform sampler2D tTrailD; // distance to the course centreline (m), linearly filtered: smooth tread edges
 ${'${TERRAIN}'}
 ${SKY_GLSL}
 ${SUNSHADOW_GLSL}
@@ -145,6 +148,16 @@ float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 
   return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y); }
 float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; } return s; }
 vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
+// NAIP digital numbers are not reflectance: dark vegetation maps to plausible albedo (green grass ~0.1, forest
+// ~0.05) but pale straw, bare soil and gravel lots come out at 0.5-0.6 linear, twice their true albedo (dry grass
+// and soil ~0.2-0.3 in the visible, dry sand ~0.35). Soft knee on luminance above 0.12 toward a 0.34 ceiling, hue kept.
+// Applied from civil twilight on (sun above -4.5 .. -3 deg) so the approved night look is unchanged.
+vec3 albedoKnee(vec3 a, float k) {
+  float l = dot(a, vec3(0.2126, 0.7152, 0.0722));
+  float e = max(l - 0.12, 0.0);
+  float l2 = 0.12 + e / (1.0 + e / 0.22);
+  return a * mix(1.0, l2 / max(l, 1e-4), k);
+}
 
 void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path, out vec3 albM) {
   vec2 fuv = (p - uFar.xy) / uFar.z;
@@ -173,8 +186,9 @@ void sampleSurface(vec2 p, out vec3 albedo, out vec3 nrm, out float path, out ve
     nrm = mix(nrm, vec3(m4.r * 2.0 - 1.0, m4.b, m4.g * 2.0 - 1.0), w);
   }
   nrm = normalize(nrm);
-  albedo = srgbToLinear(albedo) * 0.8; // NAIP is brighter than true surface albedo
-  albM = albM.r < 0.0 ? albedo : srgbToLinear(albM) * 0.8;
+  float kA = smoothstep(-0.0785, -0.0523, uSunDirW.y);
+  albedo = albedoKnee(srgbToLinear(albedo) * 0.8, kA); // NAIP is brighter than true surface albedo
+  albM = albM.r < 0.0 ? albedo : albedoKnee(srgbToLinear(albM) * 0.8, kA);
 }
 
 // ---- procedural near-field ground (all noise is anti-aliased by its screen footprint: no shimmer in motion)
@@ -265,11 +279,15 @@ void main() {
         vec2 tg = vec2(sin(tr.a), cos(tr.a));
         vec2 dc = tq - (vec2(ti) + 0.5);
         tCode = tr.r; tLat = tr.g + dot(dc, vec2(tg.y, -tg.x)); tAl = tr.b + dot(dc, tg);
+        // away from the centreline use the filtered distance field: continuous across texels and across the
+        // switch between two nearby course segments (bends, hairpins), so tread edges have no 1 m steps
+        float dl = texture(tTrailD, tq / uTrail.z).r;
+        tLat = mix(abs(tLat), dl, smoothstep(0.4, 1.0, dl));
       }
     }
   }
   // ---- procedural near-field detail
-  float dfade = clamp(1.0 - dist / 140.0, 0.0, 1.0); dfade *= dfade * (3.0 - 2.0 * dfade); dfade *= uDetail;
+  float dfade = clamp(1.0 - dist / uDetailR, 0.0, 1.0); dfade *= dfade * (3.0 - 2.0 * dfade); dfade *= uDetail;
   if (dfade > 0.0) {
     float lum = dot(alb, vec3(0.2126, 0.7152, 0.0722));
     float mx = max(alb.r, max(alb.g, alb.b));
@@ -349,8 +367,14 @@ void main() {
   vec3 E = uSunE * max(dot(n, uSunDirW), 0.0) * sunVis;
   // sky light (sky visibility of the terrain horizon; under the canopy near the runner), plus light reflected
   // from the surrounding ground onto slopes ((1 - n.y) / 2 of the lower hemisphere; zero at night)
-  float canopyAO = 1.0 - 0.7 * uCanopyNear * (1.0 - smoothstep(25.0, 90.0, dist));
-  E += (uSkyE * (0.55 + 0.45 * n.y) * baSkyVis(p) + uGroundE * (0.5 - 0.5 * n.y)) * canopyAO;
+  // under crowns (cover around the runner): 70 % of the sky hidden, plus sunlight passed on by the leaves (gated by
+  // the terrain horizon at crown height: a canopy in the shadow of a ridge is not lit either)
+  float canopyW = uCanopyNear * (1.0 - smoothstep(25.0, 90.0, dist));
+  float canopyAO = 1.0 - 0.7 * canopyW;
+  // sky hidden by the terrain horizon is replaced by terrain, which reflects ~half its lit-ground radiance (part of it is in shade)
+  float skyV = baSkyVis(p);
+  E += (uSkyE * (0.55 + 0.45 * n.y) * skyV + uGroundE * (0.5 - 0.5 * n.y + 0.5 * (1.0 - skyV))) * canopyAO;
+  E += uCanopyFill * canopyW * baTerrainSun(vWorld, 20.0);
   // headlamp
   vec3 hl = uHeadPos - vWorld; float hd = length(hl); hl /= hd;
   float cosA = dot(-hl, uHeadDir);
@@ -378,12 +402,22 @@ void main() {
 // course nodes within +-300 m of the runner's distance) whenever the runner moves 24 m: pure function of t.
 const TRAIL_N = 192;
 const SURF_CODE = { p: 1, f: 2, s: 3, t: 4, b: 5 };
+const STOP_PAD = 10; // m of course either side of a stop that are replaced by a straight piece
 class TrailMap {
   constructor() {
     this.data = new Float32Array(TRAIL_N * TRAIL_N * 4);
     this.tex = new THREE.DataTexture(this.data, TRAIL_N, TRAIL_N, THREE.RGBAFormat, THREE.FloatType);
     this.tex.minFilter = this.tex.magFilter = THREE.NearestFilter; this.tex.needsUpdate = true;
+    this.dist = new Uint16Array(TRAIL_N * TRAIL_N);
+    this.texD = new THREE.DataTexture(this.dist, TRAIL_N, TRAIL_N, THREE.RedFormat, THREE.HalfFloatType);
+    this.texD.minFilter = this.texD.magFilter = THREE.LinearFilter; this.texD.needsUpdate = true;
     this.key = null;
+  }
+  // course distance ranges of the stops (aid stations), padded: the GPS track wanders while the runner stands
+  // and walks about, so the tread is drawn there as one straight piece from the node before to the node after
+  _stopRanges(course) {
+    if (!this.stopR) this.stopR = (course.stops || []).map(s => [course.distanceAt(s.t0) - STOP_PAD, course.distanceAt(s.t1) + STOP_PAD]);
+    return this.stopR;
   }
   // surface code per node, mode-filtered over +-20 m: GPS wander at aid stations mixes codes node by node
   _codes(course) {
@@ -409,10 +443,14 @@ class TrailMap {
     this.key = key;
     const D = this.data, best = new Float32Array(TRAIL_N * TRAIL_N).fill(1e9);
     D.fill(0);
-    const ds = course.ds, i0 = Math.max(0, Math.floor((d - 300) / ds)), i1 = Math.min(course.n - 2, Math.ceil((d + 300) / ds));
+    const ds = course.ds, i0 = Math.max(0, Math.floor((d - 300) / ds)), i1 = Math.min(course.n - 1, Math.ceil((d + 300) / ds));
     const R = 4;
-    for (let i = i0; i <= i1; i++) {
-      const ax = course.X[i], az = course.Z[i], bx = course.X[i + 1], bz = course.Z[i + 1];
+    // course nodes in the window, without those inside stops (their neighbours are joined directly)
+    const SR = this._stopRanges(course), keep = [];
+    for (let i = i0; i <= i1; i++) { const di = i * ds; if (!SR.some(r => di > r[0] && di < r[1])) keep.push(i); }
+    for (let j = 0; j + 1 < keep.length; j++) {
+      const i = keep[j], i2 = keep[j + 1];
+      const ax = course.X[i], az = course.Z[i], bx = course.X[i2], bz = course.Z[i2];
       const code = this._codes(course)[i];
       const sx = bx - ax, sz = bz - az, L = Math.hypot(sx, sz); if (L < 0.2) continue;
       const tx = sx / L, tz = sz / L;
@@ -430,7 +468,8 @@ class TrailMap {
         }
       }
     }
-    this.tex.needsUpdate = true;
+    for (let k = 0; k < best.length; k++) this.dist[k] = THREE.DataUtils.toHalfFloat(Math.min(best[k], R + 0.5));
+    this.tex.needsUpdate = true; this.texD.needsUpdate = true;
   }
 }
 
@@ -501,9 +540,9 @@ export class Terrain {
       uSunE: { value: new THREE.Vector3() }, uSkyE: { value: new THREE.Vector3() },
       uHeadPos: { value: new THREE.Vector3() }, uHeadDir: { value: new THREE.Vector3(0, -1, 0) }, uHead: { value: new THREE.Vector4(0, 0, 0, 0.9) }, uHeadInner: { value: 0.97 },
       uLocalP: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) }, uLocalC: { value: Array.from({ length: 16 }, () => new THREE.Vector4()) },
-      uHaze: { value: 1.3e-4 }, uTime: { value: 0 }, uDetail: { value: 1 },
-      uGroundE: { value: new THREE.Vector3() }, uCanopyNear: { value: 0 }, uDayF: { value: 0 },
-      tTrail: { value: this.trail.tex }, uTrail: { value: new THREE.Vector4(0, 0, TRAIL_N, 0) },
+      uHaze: { value: 1.3e-4 }, uTime: { value: 0 }, uDetail: { value: 1 }, uDetailR: { value: 140 },
+      uGroundE: { value: new THREE.Vector3() }, uCanopyNear: { value: 0 }, uCanopyFill: { value: new THREE.Vector3() }, uDayF: { value: 0 },
+      tTrail: { value: this.trail.tex }, tTrailD: { value: this.trail.texD }, uTrail: { value: new THREE.Vector4(0, 0, TRAIL_N, 0) },
       ...sky.uniforms,
     };
     const defines = { NEAR_MAX: this.NEAR_MAX, MID_MAX: this.MID_MAX };
@@ -675,7 +714,10 @@ export class Terrain {
       if (qx < 0 || qz < 0 || qx >= this.nearSize || qz >= this.nearSize) continue;
       const n = set.cres, gx = Math.min(n - 1, Math.floor(qx / this.nearSize * n)), gz = Math.min(n - 1, Math.floor(qz / this.nearSize * n));
       const o = ((i * n + gz) * n + gx) * 4, d = set.C.image.data;
-      return [0, 1, 2].map(c => Math.pow(d[o + c] / 255, 2.2) * 0.8);
+      const a = [0, 1, 2].map(c => Math.pow(d[o + c] / 255, 2.2) * 0.8);
+      // same soft knee as albedoKnee() in the shader (daylight form; groundRho is only used by day)
+      const l = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2], e = Math.max(l - 0.12, 0), l2 = 0.12 + e / (1 + e / 0.22);
+      return a.map(v => v * l2 / Math.max(l, 1e-4));
     }
     return null;
   }
