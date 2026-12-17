@@ -25,8 +25,8 @@ export const segment = {
 // along SFD), and the 1 m lidar bare-earth under that span is 6-10 m below the road at both ends (the
 // deck was classified out). Centreline: Overture, 15 points. Deck heights: lidar ground at the two
 // abutments (165.9 m south, 155.1 m north), straight between. Width 13 m: asphalt extent across the deck
-// in NAIP. No piers or railings are modelled (their positions are not in the data); a 1.2 m slab with
-// 0.8 m concrete parapets.
+// in NAIP. A 1.2 m slab with 0.8 m concrete parapets on plain two-column bents; the real pier positions
+// and railings are not in the data, so the bents are evenly spaced and kept clear of the course.
 const SFD = {
   pts: [[-6453.9, -7094.0], [-6449.7, -7085.3], [-6445.5, -7076.6], [-6442.6, -7067.5], [-6439.9, -7058.3], [-6437.2, -7049.0], [-6434.5, -7039.8], [-6431.8, -7030.5], [-6429.1, -7021.3], [-6426.4, -7012.1], [-6423.7, -7002.8], [-6421.1, -6993.6], [-6418.4, -6984.3], [-6415.7, -6975.1], [-6413.0, -6965.8]],
   y0: 165.9, y1: 155.1, w: 13.0, slab: 1.2, parapet: 0.8, pw: 0.3,
@@ -54,6 +54,30 @@ function buildSfdBridge(ctx) {
   }
   // end caps
   for (const i of [0, n - 1]) { const o = i * m; for (let k = 1; k < m - 1; k++) i === 0 ? idx.push(o, o + k + 1, o + k) : idx.push(o, o + k, o + k + 1); }
+  // bents: two columns and a cap beam at five evenly spaced stations (22 m apart). The real pier positions are
+  // not in the data; a bent is left out where it would stand within 5 m of the course or the deck is under 2 m up.
+  const box = (cx, cz, ax, az, hl, hwid, y0, y1) => { // oriented box: half-length hl along (ax, az), half-width hwid across
+    const bx = -az, bz = ax, V = [];
+    for (const y of [y0, y1]) for (const [u, v] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) V.push([cx + ax * hl * u + bx * hwid * v, y, cz + az * hl * u + bz * hwid * v]);
+    for (const q of [[0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7], [4, 5, 6, 7], [3, 2, 1, 0]]) { // own vertices per face: flat shading
+      const o = pos.length / 3; for (const j of q) pos.push(...V[j]);
+      idx.push(o, o + 1, o + 2, o, o + 2, o + 3);
+    }
+  };
+  const C = ctx.course, dC = 73160, near = [];
+  if (C) for (let d = dC - 80; d <= dC + 80; d += 2) { const q = C.at(d); near.push([q.x, q.z]); }
+  const clear = (x, z) => near.every(q => Math.hypot(q[0] - x, q[1] - z) > 5);
+  for (let k = 1; k <= 5; k++) {
+    const sK = L * k / 6; let i = 1; while (i < n - 1 && cum[i] < sK) i++;
+    const f = (sK - cum[i - 1]) / (cum[i] - cum[i - 1]), x = P[i - 1][0] + (P[i][0] - P[i - 1][0]) * f, z = P[i - 1][1] + (P[i][1] - P[i - 1][1]) * f;
+    let tx = P[i][0] - P[i - 1][0], tz = P[i][1] - P[i - 1][1]; const l = Math.hypot(tx, tz); tx /= l; tz /= l;
+    const nx = -tz, nz = tx, soffit = SFD.y0 + (SFD.y1 - SFD.y0) * sK / L - s, off = SFD.w * 0.32;
+    const cols = [-1, 1].map(e => [x + nx * off * e, z + nz * off * e]);
+    const ground = cols.map(c => ctx.terrain.heightAt(c[0], c[1]));
+    if (!cols.every(c => clear(c[0], c[1])) || soffit - Math.max(...ground) < 2) continue;
+    cols.forEach((c, j) => box(c[0], c[1], tx, tz, 0.6, 0.6, ground[j] - 5, soffit - 1));
+    box(x, z, nx, nz, SFD.w * 0.42, 0.7, soffit - 1, soffit);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
   const mesh = new THREE.Mesh(g, structMaterial(ctx.uniforms, { color: 0xb5b0a6, side: THREE.DoubleSide }));

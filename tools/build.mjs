@@ -12,7 +12,7 @@ await esbuild.build({ ...common, format: 'iife', entryPoints: [path.join(root, '
 for (const f of ['index.html', 'style.css']) fs.copyFileSync(path.join(root, 'src', f), path.join(dist, f));
 // data
 const out = path.join(root, 'data/out');
-if (!fs.existsSync(path.join(out, 'manifest.json'))) { console.error('data/out/manifest.json missing: run the pipeline first (python3 pipeline/build.py --km 0 10.4)'); process.exit(1); }
+if (!fs.existsSync(path.join(out, 'manifest.json'))) { console.error('data/out/manifest.json missing: run the pipeline first (python3 pipeline/build.py --km 0 98.65)'); process.exit(1); }
 const copy = (src, dst) => { fs.mkdirSync(path.dirname(dst), { recursive: true }); fs.copyFileSync(src, dst); };
 const man = JSON.parse(fs.readFileSync(path.join(out, 'manifest.json'), 'utf8'));
 // --scan (dev): also ship blocks that exist on disk but are not in the manifest yet (a data build in

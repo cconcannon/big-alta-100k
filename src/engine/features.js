@@ -12,7 +12,8 @@
 //   * beyond that, trees are thinned with keep-probability p ~ (rMid/d)^2, scaled so that about
 //     FAR_KEEP stay; thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover;
 //     forest-edge and ridge trees rank first (EDGE_RANK) so silhouettes and edges stay intact
-// The budgets are multiplied by the quality setting's `veg` factor (main.js QUALITY).
+// The triangle, far-tree and shrub budgets are multiplied by the quality setting's `veg` factor
+// (main.js QUALITY); the instance budgets are capacities and stay fixed.
 // Foliage over the trail corridor is lifted in the vertex shader (trail records from the
 // pipeline), so no crown geometry is below 6 m within 3.5 m of the course centreline.
 import * as THREE from 'three';
@@ -119,7 +120,7 @@ export class Features {
     let tris = 0; this.tm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.tree[i][l]; })); this.sm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.shrub[i][l]; }));
     return { blocks: this.blocks.size, trees, shrubs, buildings: bld, drawn: { ...this.last }, vegTriangles: Math.round(tris), footbridges: this.bridges.stats() };
   }
-  /** fraction of the sky hidden by tree crowns above world point (x, z), 0..1 (coarse, 8 m grid) */
+  /** fraction of the sky hidden by tree crowns above world point (x, z), 0..1 (coarse grid, 2048 m / ccn cells: 16 m) */
   canopyCover(x, z) {
     const ix = Math.floor(x / 2048), iz = Math.floor(z / 2048);
     const e = this.blocks.get(`near_${ix < 0 ? 'm' : 'p'}${String(Math.abs(ix)).padStart(2, '0')}_${iz < 0 ? 'm' : 'p'}${String(Math.abs(iz)).padStart(2, '0')}`);
