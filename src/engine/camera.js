@@ -174,9 +174,15 @@ export class CameraRig {
     if (wC > 0) { const g = this.terrain.heightAt(cam.position.x, cam.position.z); const cap = g + 5.0; if (cam.position.y > cap) cam.position.y = cam.position.y * (1 - wC) + cap * wC; }
     cam.up.copy(UP);
     // look a little ahead of the runner so steep ground does not tilt the view down into the slope
-    const look = target.clone(); look.x += hx * 4.0; look.z += hz * 4.0; look.y = Math.max(look.y, runnerY + 1.3);
+    // (the look-ahead shrinks with the camera when terrain clearance pulled it in)
+    const ahead = 4.0 * Math.min(1, R / Math.hypot(horiz, height));
+    const look = target.clone(); look.x += hx * ahead; look.z += hz * ahead; look.y = Math.max(look.y, runnerY + 1.3);
     const hd = Math.max(0.1, Math.hypot(look.x - cam.position.x, look.z - cam.position.z));
-    if ((look.y - cam.position.y) / hd < -0.3) look.y = cam.position.y - 0.3 * hd;
+    // the view may tilt down at most 0.3 (as before), or 75 % of the slope down to the runner when terrain
+    // clearance lifted the camera (otherwise a lifted camera leaves the runner under the transport bar)
+    const hr = Math.max(0.1, Math.hypot(target.x - cam.position.x, target.z - cam.position.z));
+    const down = Math.max(0.3, 0.75 * (cam.position.y - target.y) / hr);
+    if ((look.y - cam.position.y) / hd < -down) look.y = cam.position.y - down * hd;
     // with a user yaw the view centres on the runner; blend so dragging starts smoothly
     // portrait screens (phones): aim at the runner itself so it sits mid-screen, above the transport bar
     const wy = Math.max(smooth(0, 25, Math.abs(this.yaw)), smooth(1.0, 0.65, cam.aspect));
