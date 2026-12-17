@@ -145,7 +145,9 @@ def main():
         h = load_h(nm)
         near_h[nm] = h
         med = median_filter(h, 3)
-        spikes = np.abs(h - med) > 3.0
+        from scipy.ndimage import binary_dilation
+        shore = binary_dilation(h < 0.5, iterations=3)   # cliffs dropping into the sea are not spikes
+        spikes = (np.abs(h - med) > 3.0) & ~shore
         floor = h <= H_OFFSET + 0.1
         st = dict(min=round(float(h.min()), 2), max=round(float(h.max()), 2), floor_px=int(floor.sum()), spikes=int(spikes.sum()),
                   below_sea=round(float((h < 0).mean()), 4))
@@ -284,6 +286,22 @@ def main():
         rgb[sp] = (255, 0, 255)
         hm[(iz - gz0) * 256:(iz - gz0 + 1) * 256, (ix - gx0) * 256:(ix - gx0 + 1) * 256] = rgb
     Image.fromarray(hm).save(QA / "heights_mosaic.jpg", quality=80)
+    # water: every block with some water, colour with the water-surface outline (cyan) and the
+    # lidar/WorldCover water area tinted; 8 per sheet row
+    from scipy.ndimage import binary_erosion
+    wb = [nm for nm in near.values() if 0.002 < (near_h[nm] < -0.05).mean()]
+    S = 512
+    cols = 4; rows = (len(wb) + cols - 1) // cols
+    sheet = Image.new("RGB", (cols * S, rows * S))
+    for k, nm in enumerate(sorted(wb)):
+        c = np.asarray(Image.open(TD / f"{nm}.c.jpg").convert("RGB").resize((S, S), Image.BOX)).copy()
+        w = np.asarray(Image.fromarray((near_h[nm] < -0.05).astype(np.uint8) * 255).resize((S, S), Image.NEAREST)) > 0
+        edge = w & ~binary_erosion(w)
+        c[w] = (c[w] * 0.6 + np.array([0, 60, 160]) * 0.4).astype(np.uint8)
+        c[binary_dilation(edge)] = (0, 255, 255)
+        im = Image.fromarray(c); ImageDraw.Draw(im).text((4, 4), nm, fill=(255, 255, 0))
+        sheet.paste(im, ((k % cols) * S, (k // cols) * S))
+    sheet.save(QA / "water_blocks.jpg", quality=72)
     print("sheets in", QA)
 
 

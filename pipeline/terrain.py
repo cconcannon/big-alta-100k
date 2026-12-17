@@ -82,15 +82,33 @@ def water_mask(x0, z0, x1, z1, nx, nz, h, lidar_ok=None):
         if not r.any():
             continue
         if f["subtype"] in ("lake", "pond", "reservoir", "water") and f["class"] not in ("bay", "strait"):
-            vals = hh[r]
-            lv = float(np.percentile(vals, 30)) if vals.size else SEA_LEVEL
-            level[r] = max(lv, SEA_LEVEL)
+            lv = lake_level(f["id"], to_world_geom(g))
+            level[r] = lv
             inland |= r
             m |= r
         else:
             m |= r & (hh < 3.0) & ~lidar_ok
     m |= np.isnan(h)
     return m, level, inland
+
+
+_LAKE_LEVELS = {}
+
+
+def lake_level(fid, gw):
+    """Water level of an inland water polygon: 30th percentile of the DEM over the whole polygon at
+    4 m (lidar is hydro-flattened, so this is the flat water surface), the same for every block the
+    polygon touches (it used to be computed from the block's own pixels, which differed per block)."""
+    if fid in _LAKE_LEVELS:
+        return _LAKE_LEVELS[fid]
+    bx0, bz0, bx1, bz1 = gw.bounds
+    nx = int(min(1500, max(4, (bx1 - bx0) / 4))); nz = int(min(1500, max(4, (bz1 - bz0) / 4)))
+    hh = dem_grid(bx0, bz0, bx1, bz1, nx, nz)
+    r = rasterize_world([(gw, 1)], bx0, bz0, bx1, bz1, nx, nz).astype(bool)
+    vals = hh[r & ~np.isnan(hh)]
+    lv = max(float(np.percentile(vals, 30)), SEA_LEVEL) if vals.size else SEA_LEVEL
+    _LAKE_LEVELS[fid] = lv
+    return lv
 
 
 def apply_water(h, m, level):
@@ -139,10 +157,14 @@ def burn_track(h, x0, z0, res, cd):
     dist = dist.reshape(n, n); j = np.where(np.isfinite(dist.ravel()), j, 0).reshape(n, n)
     w_half = np.vectorize(lambda c: trk.WIDTH.get(c, 1.3) / 2)(cd["surf"][keep])[j]
     ty = cd["y"][keep][j]
-    t = np.clip((dist - w_half) / 3.0, 0, 1)
+    dh = np.abs(h - ty)
+    # transition from the bench edge back to natural ground: 3 m, wider where the cut / fill is high,
+    # so cut banks and fill slopes stay at most ~1:1 instead of walls on steep side slopes
+    tw = np.maximum(3.0, dh * 1.0)
+    t = np.clip((dist - w_half) / tw, 0, 1)
     wt = 1 - t * t * (3 - 2 * t)
     wt[~np.isfinite(dist)] = 0
-    wt[np.abs(h - ty) > 4.0] = 0  # never drag cliffs / structures
+    wt *= np.clip((6.0 - dh) / 2.0, 0, 1)  # never drag cliffs / structures (fades out from 4 to 6 m)
     return (h * (1 - wt) + ty * wt).astype(np.float32)
 
 
@@ -333,6 +355,42 @@ def dem_sampler(x0, z0, x1, z1, res=2.0, pad=400):
     return f
 
 
+NEAR_PAD = 32   # vertices (64 m) of context around a near block for the lidar feather and shore depth
+
+
+def near_heights(x0, z0, x1, z1, res):
+    """Bare-earth heights with water applied, computed on a padded grid and cropped, so the lidar
+    feather and the shore depth ramp only depend on world position: neighbouring blocks get
+    identical vertices on their shared edge."""
+    P = NEAR_PAD; n = NEAR_HRES + 2 * P
+    g = (x0 - res / 2 - P * res, z0 - res / 2 - P * res, x1 + res / 2 + P * res, z1 + res / 2 + P * res, n, n)
+    h, lok = dem_grid(*g, return_mask=True)
+    m, level, inland = water_mask(*g, h, lok)
+    h = apply_water(h, m, level)
+    return h[P:P + NEAR_HRES, P:P + NEAR_HRES]
+
+
+def sea_colour(col, h, x0, z0, x1, z1):
+    """Under water deeper than 1 m (sea bed of the water mask) replace NAIP by the smooth S2 colour:
+    NAIP water carries flight-line brightness steps and sun glint that differ between blocks.
+    Feathered over 1-3 m of depth so beaches and rocks keep their detail."""
+    n = col.shape[0]
+    hc = ndzoom(h, n / h.shape[0], order=1)[:n, :n]
+    w = np.clip((-hc - 1.0) / 2.0, 0, 1)
+    if w.max() <= 0:
+        return col
+    ns = max(8, int(round((x1 - x0) / 10)))
+    a = s2_albedo(x0, z0, x1, z1, ns, ns)
+    if np.isnan(a[..., 0]).all():
+        return col
+    a = np.where(np.isnan(a), np.nanmedian(a.reshape(-1, 3), 0), a)
+    up = np.stack([ndzoom(gaussian_filter(a[..., k], 0.7), n / ns, order=1)[:n, :n] for k in range(3)], -1)
+    # S2 low frequencies + half of the NAIP wave texture (its low frequencies carry the steps)
+    f = col.astype(np.float32)
+    s2c = np.clip(up ** (1 / 2.2) * 255 + 0.5 * (f - gaussian_filter(f, sigma=(8, 8, 0))), 0, 255)
+    return (f * (1 - w[..., None]) + s2c * w[..., None]).astype(np.uint8)
+
+
 def build_near(ix, iz, course, force=False):
     name = block_name("near", ix, iz)
     hp, cp, mp = TDIR / f"{name}.h.png", TDIR / f"{name}.c.jpg", TDIR / f"{name}.m.png"
@@ -341,9 +399,7 @@ def build_near(ix, iz, course, force=False):
     x0, z0, x1, z1 = block_bounds(NEAR_BLOCK, ix, iz)
     res = NEAR_BLOCK / (NEAR_HRES - 1)
     log(f"near block {name}: heights")
-    h, lok = dem_grid(x0 - res / 2, z0 - res / 2, x1 + res / 2, z1 + res / 2, NEAR_HRES, NEAR_HRES, return_mask=True)
-    m, level, inland = water_mask(x0 - res / 2, z0 - res / 2, x1 + res / 2, z1 + res / 2, NEAR_HRES, NEAR_HRES, h, lok)
-    h = apply_water(h, m, level)
+    h = near_heights(x0, z0, x1, z1, res)
     cd = course_dense(course, x0, z0, x1, z1)
     h = burn_track(h, x0, z0, res, cd)
     Image.fromarray(enc_height(h)).save(hp, optimize=True)
@@ -361,6 +417,7 @@ def build_near(ix, iz, course, force=False):
         g2 = ghost & land
         # grow over the deck shadow next to the ghost; fill with ground texture, not a blur
         col = texture_fill(col, binary_dilation(g2, iterations=6), land & (binary_dilation(cov > 0.05, iterations=4) == 0))
+    col = sea_colour(col, h, x0, z0, x1, z1)
     Image.fromarray(col).save(cp, quality=84, optimize=True)
     Image.fromarray(np.round(np.clip(cov, 0, 1) * 255).astype(np.uint8)).save(mp, optimize=True)
     log(f"near block {name}: done ({hp.stat().st_size/1e6:.2f} MB h, {cp.stat().st_size/1e6:.2f} MB c, {mp.stat().st_size/1e6:.2f} MB m)")
