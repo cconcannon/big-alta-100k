@@ -28,7 +28,7 @@ async function getJSON(u) { const r = await fetch(u); if (!r.ok) throw new Error
 
 class App {
   constructor() {
-    this.state = { t: 0, playing: false, speed: 30, mode: 'chase', light: 'race', quality: 'medium', hud: true };
+    this.state = { t: 0, playing: false, speed: 5, mode: 'chase', light: 'race', quality: 'medium', hud: true };
     this.ready = new Promise((res, rej) => { this._res = res; this._rej = rej; });
   }
 
