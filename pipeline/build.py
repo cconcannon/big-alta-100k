@@ -89,6 +89,8 @@ def main():
     ap.add_argument("--km", nargs=2, type=float, required=True)
     ap.add_argument("--force", action="store_true", help="rebuild blocks that already exist")
     ap.add_argument("--force-course", action="store_true")
+    ap.add_argument("--stage", choices=["all", "mid", "near"], default="all", help="mid: far + mid blocks + lights only; near: near blocks + features only")
+    ap.add_argument("--shard", nargs=2, type=int, default=[0, 1], metavar=("I", "N"), help="build only near blocks k with k %% N == I (parallel builds over disjoint blocks)")
     a = ap.parse_args()
     t0 = time.time()
     stamp = course_stamp()
@@ -103,17 +105,24 @@ def main():
     nb = blocks_near(X, Z, NEAR_BLOCK, NEAR_RADIUS)
     mb = blocks_near(X, Z, MID_BLOCK, MID_RADIUS)
     log(f"km {a.km}: {len(nb)} near blocks, {len(mb)} mid blocks")
-    stars.build_stars()
-    terrain.build_far(a.force)
-    for ix, iz in mb:
-        terrain.build_mid(ix, iz, a.force)
-        lights.build_lights(ix, iz, a.force)
-    for ix, iz in nb:
-        terrain.build_near(ix, iz, course, a.force)
-        features.build_features(ix, iz, course, a.force)
-    landmarks.build_for_range(a.km[0], a.km[1], a.force)
-    (OUT / "ranges").mkdir(exist_ok=True)
-    write_json(OUT / "ranges" / f"km_{a.km[0]:06.2f}_{a.km[1]:06.2f}.json", dict(km=[a.km[0], a.km[1]], near=[block_name("near", *b) for b in nb]))
+    si, sn = a.shard
+    if a.stage in ("all", "mid") and si == 0:
+        stars.build_stars()
+        terrain.build_far(a.force)
+        for ix, iz in mb:
+            terrain.build_mid(ix, iz, a.force)
+            lights.build_lights(ix, iz, a.force)
+    if a.stage in ("all", "near"):
+        for k, (ix, iz) in enumerate(nb):
+            if k % sn != si:
+                continue
+            terrain.build_near(ix, iz, course, a.force)
+            features.build_features(ix, iz, course, a.force)
+    if a.stage == "all" and sn == 1:
+        # only a complete, unsharded build may declare the km range as built
+        landmarks.build_for_range(a.km[0], a.km[1], a.force)
+        (OUT / "ranges").mkdir(exist_ok=True)
+        write_json(OUT / "ranges" / f"km_{a.km[0]:06.2f}_{a.km[1]:06.2f}.json", dict(km=[a.km[0], a.km[1]], near=[block_name("near", *b) for b in nb]))
     man = write_manifest()
     log(f"done in {time.time()-t0:.0f}s; built km ranges: {man['built_km']}")
 
