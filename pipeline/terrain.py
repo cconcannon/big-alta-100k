@@ -116,6 +116,8 @@ def course_dense(course, x0, z0, x1, z1, pad=40.0, step=0.5):
     out["surf"] = np.array(list(S))[si]
     span = np.zeros(len(d), bool)
     for s in course["spans"]:
+        if s.get("mode") == "fill":
+            continue   # filled crossings are burned like the rest of the bench
         span |= (d >= s["d0"] - 4) & (d <= s["d1"] + 4)
     out["span"] = span
     return out

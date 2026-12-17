@@ -337,6 +337,11 @@ def build_course():
     fx, fz = overrides.apply_approved_lines(d, fx, fz)
     # 4) per-node attributes
     surf = np.array([lines[s]["surf"] if s >= 0 else "s" for s in seg])
+    # short unmatched gaps (junctions, car-park corners) take the surface of the nearer matched side
+    for i0, i1, sv in runs_of(seg < 0):
+        if sv and (i1 - i0 + 1) * DS <= 60 and i0 > 0 and i1 < len(seg) - 1:
+            mid = (i0 + i1) // 2
+            surf[i0:mid + 1] = surf[i0 - 1]; surf[mid + 1:i1 + 1] = surf[i1 + 1]
     names = [lines[s]["name"] if s >= 0 else None for s in seg]
     on_bridge = np.array([s >= 0 and flags_at(lines[s]["flags"], frac[i], "is_bridge") for i, s in enumerate(seg)])
     in_tunnel = np.array([s >= 0 and flags_at(lines[s]["flags"], frac[i], "is_tunnel") for i, s in enumerate(seg)])
@@ -345,9 +350,16 @@ def build_course():
     y = sample_dem_along(fx, fz)
     y_dem = y.copy()
     y = median_filter(y, size=5, mode="nearest")
-    y = gaussian_filter1d(y, 1.5, mode="nearest")
-    spans = overrides.elevation_spans(d, on_bridge, in_tunnel, surf)
+    # on steep side slopes a 1-2 m lateral error of the line is a 1-2 m height error: smooth more there
+    # (natural cross-slope from the DEM 3 m either side; 30 % -> 3 m sigma ... 70 % -> 10 m sigma)
+    ex, ez = np.gradient(gaussian_filter1d(fx, 3, mode="nearest")), np.gradient(gaussian_filter1d(fz, 3, mode="nearest"))
+    en = np.hypot(ex, ez) + 1e-9; nx_, nz_ = -ez / en, ex / en
+    cross = np.abs(sample_dem_along(fx + 3 * nx_, fz + 3 * nz_) - sample_dem_along(fx - 3 * nx_, fz - 3 * nz_)) / 6.0
+    wsteep = gaussian_filter1d(np.clip((cross - 0.3) / 0.4, 0, 1), 5, mode="nearest")
+    y = gaussian_filter1d(y, 1.5, mode="nearest") * (1 - wsteep) + gaussian_filter1d(y, 5.0, mode="nearest") * wsteep
+    spans = overrides.elevation_spans(d, on_bridge, in_tunnel, surf, y=y)
     y = overrides.apply_elevation_spans(d, y, spans)
+    surf = auto_stairs(d, y, surf)
     surf = overrides.apply_surface_overrides(d, surf)
     # name runs
     runs = []
@@ -387,6 +399,23 @@ def build_course():
                         seg_id=np.array([lines[s]["id"] if s >= 0 else "" for s in seg]))
     log(f"course.json: {len(d)} nodes, {len(spans)} elevation spans, matched {matched.mean()*100:.1f}%")
     return dict(d=d, x=fx, z=fz, y=y, surf=surf, raw=(px, pz))
+
+
+STAIR_GRADE = 0.33   # sustained single-track grade (over 20 m) above which Marin trails are built as steps
+STAIR_MIN_LEN = 16.0
+
+
+def auto_stairs(d, y, surf):
+    """Single-track steeper than STAIR_GRADE for at least STAIR_MIN_LEN m -> steps ('t'); e.g. the lower
+    Matt Davis Trail above Stinson and the Dipsea steps, where Overture has no 'steps' class."""
+    k = int(10 / DS)
+    g = np.zeros_like(y); g[k:-k] = (y[2 * k:] - y[:-2 * k]) / (2 * k * DS)
+    steep = (np.abs(g) > STAIR_GRADE) & (surf == "s")
+    surf = surf.copy()
+    for a, b, v in runs_of(steep):
+        if v and (b - a + 1) * DS >= STAIR_MIN_LEN and d[a] > 10400:   # km 0-10.4 surfaces are signed off
+            surf[a:b + 1] = "t"
+    return surf
 
 
 def delta(a):
