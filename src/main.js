@@ -20,6 +20,14 @@ import { Exporter } from './engine/export.js';
 import { SEGMENTS, AID_STATIONS, FINISH, segmentAt } from './segments/index.js';
 
 const DATA = 'data';
+// Quality settings. low: no sun shadow map (terrain horizon shadows only), no MSAA, 3 bloom levels, coarse
+// horizon maps, procedural ground detail to 60 m, 60 % render scale. medium: 2048 shadow map over 140 m, 4x MSAA.
+// high: 4096 over 180 m, finer horizon maps, full resolution. (Terrain block counts and LOD ranges: terrain.js.)
+const QUALITY = {
+  low: { shadowMap: 0, shadowR: 45, msaa: 0, bloomLevels: 3, detailR: 60 },
+  medium: { shadowMap: 2048, shadowR: 70, msaa: 4, bloomLevels: 5, detailR: 140 },
+  high: { shadowMap: 4096, shadowR: 90, msaa: 4, bloomLevels: 5, detailR: 140 },
+};
 const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 240, 480];
 const store = {
   get(k) { try { return window.localStorage.getItem('ba100k.' + k); } catch (e) { return null; } },
@@ -77,9 +85,11 @@ class App {
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!q.get('test') });
     r.toneMapping = THREE.NoToneMapping;
     r.outputColorSpace = THREE.LinearSRGBColorSpace; // post pass encodes sRGB itself
-    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
+    // quality settings (what each one means is tabulated in QUALITY below)
+    const QC = QUALITY[this.state.quality]; this.qc = QC;
+    r.shadowMap.enabled = QC.shadowMap > 0; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
     this.renderer = r;
-    this.post = new PostFX(r, this.state.quality === 'low' ? 0 : 4);
+    this.post = new PostFX(r, QC.msaa, QC.bloomLevels);
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(60, 16 / 9, 0.15, 400000);
     this.sky = new Sky(stars);
@@ -90,11 +100,12 @@ class App {
     this.scene.add(this.water.group);
     // object lighting (three.js lights; intensities are pre-exposed each frame)
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.sun, this.sun.target);
-    { const N = { low: 1024, medium: 2048, high: 4096 }[this.state.quality], R = { low: 45, medium: 70, high: 90 }[this.state.quality];
+    { const N = QC.shadowMap || 256, R = QC.shadowR;
       const sh = this.sun.shadow; sh.mapSize.set(N, N); Object.assign(sh.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 1400 });
       sh.camera.updateProjectionMatrix(); sh.bias = -0.0002; sh.normalBias = 0.04; sh.radius = 1.5; this.shadowR = R; }
     patchBuiltinMaterials(this.terrain.uniforms);
     this.terrain.uniforms.uSunShadowMat.value = this.sun.shadow.matrix;
+    this.terrain.uniforms.uDetailR.value = QC.detailR;
     this.hemi = new THREE.HemisphereLight(0x8899aa, 0x223322, 0); this.scene.add(this.hemi);
     this.runner = new Runner();
     this.scene.add(this.runner.root);
@@ -236,9 +247,14 @@ class App {
     // ground-reflected light: rho_ground x horizontal illuminance (sun in the open, plus sky), by day only
     const rho = this.groundRho(d), Eg = (sd[1] > 0 ? L.sunE.map(v => v * sd[1] * L.sunVis * (1 - 0.8 * L.canopy)) : [0, 0, 0]).map((v, c) => (v + L.ambient[c]) * rho[c] * L.dayF);
     U.uGroundE.value.set(Eg[0] * E, Eg[1] * E, Eg[2] * E); U.uDayF.value = L.dayF; U.uCanopyNear.value = L.canopy;
+    U.uCanopyFill.value.set(L.canopyFill[0] * E, L.canopyFill[1] * E, L.canopyFill[2] * E);
     this.terrain.trail.update(c, d, U);
     const gN = 1 - L.dayF; // night: the approved 0.25 x sky ground colour
-    this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB((0.25 * L.ambient[0] * gN + Eg[0]) / ae, (0.27 * L.ambient[1] * gN + Eg[1]) / ae, (0.22 * L.ambient[2] * gN + Eg[2]) / ae);
+    // meshes (runner, trunks, crowns, buildings) under the canopy around the runner: sky partly hidden by crowns, plus
+    // the light the leaves pass on (lighting.js; gated by the terrain sun visibility along the course)
+    const cK = 1 - 0.7 * L.canopy, cF = L.canopy * L.sunVis;
+    const hs = [0, 1, 2].map(i => L.ambient[i] * cK + L.canopyFill[i] * cF);
+    this.hemi.color.setRGB(hs[0] / ae, hs[1] / ae, hs[2] / ae); this.hemi.groundColor.setRGB((0.25 * L.ambient[0] * gN + Eg[0]) / ae, (0.27 * L.ambient[1] * gN + Eg[1]) / ae, (0.22 * L.ambient[2] * gN + Eg[2]) / ae);
     this.hemi.intensity = ae * E;
     this.updateShadows(sky, L, p);
     { const g = 0.3 * E / Math.PI; setWindowGlass(L.ambient[0] * g * L.dayF, L.ambient[1] * g * L.dayF, L.ambient[2] * g * L.dayF, L.dayF); } // panes: ~8 % sky reflection + dim interior seen through the glass, ~30 % of skyE / pi (sky near the horizon is 2-3x brighter than skyE / pi)
@@ -278,7 +294,8 @@ class App {
     this.landmarks.update(t, L, p, d);
     this.terrain.update(this.camera);
     this.post.bloomStrength = 0.03 + 0.03 * L.night;
-    this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
+    this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * L.twP * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
+    this.post.mFinal.uniforms.uLocal.value.set(L.localAdapt, L.key);
     // info for HUD / API
     this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span, idle, stop, finished: t >= c.duration - 0.5, seg: segmentAt(d / 1000) };
   }
@@ -297,17 +314,19 @@ class App {
   lightEnv(t, d, sky) {
     const c = this.course, sd = sky.sunDir, up = sky.sunAlt > -1;
     let sv = 0, cc = 0, n = 0;
-    for (const k of [-120, -80, -40, 0, 40, 80, 120]) {
+    // centre-weighted (1-2-4-6-4-2-1): what is around the runner counts most, the ends smooth the transitions
+    const W = [1, 2, 4, 6, 4, 2, 1];
+    [-120, -80, -40, 0, 40, 80, 120].forEach((k, i) => {
       const q = c.at(Math.min(c.total, Math.max(0, d + k)));
-      sv += up ? SunShadow.cpuSunVis(this.terrain, q.x, q.z, sd) : 0;
-      cc += this.features.canopyCover?.(q.x, q.z) ?? 0; n++;
-    }
+      sv += W[i] * (up ? SunShadow.cpuSunVis(this.terrain, q.x, q.z, sd) : 0);
+      cc += W[i] * (this.features.canopyCover?.(q.x, q.z) ?? 0); n += W[i];
+    });
     return { sunVis: sv / n, canopy: cc / n };
   }
 
   /** sun cast-shadow frustum (texel-snapped around the runner, biased toward the view) + terrain horizon maps */
   updateShadows(sky, L, p) {
-    const sd = sky.sunDir, on = sky.sunAlt > -1 && this.state.light === 'race' || this.state.light === 'day';
+    const sd = sky.sunDir, on = (sky.sunAlt > -1 && this.state.light === 'race' || this.state.light === 'day') && this.qc.shadowMap > 0;
     const U = this.terrain.uniforms;
     if (this.sun.castShadow !== on) this.sun.castShadow = on;
     const fwd = this.camera.getWorldDirection(this._v1 || (this._v1 = new THREE.Vector3())); fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
@@ -326,6 +345,26 @@ class App {
     // terrain horizon maps: on from 1 deg below the horizon; sky visibility fades in over -1 .. +1 deg
     const hzOn = this.state.light === 'day' ? 1 : Math.min(1, Math.max(0, (sky.sunAlt + 1) / 2));
     this.terrain.sunShadow.update({ x: p.x, z: p.z }, sd, hzOn, this.terrain.stats.loads);
+  }
+
+  /** what the sun shadow pass draws this frame (three.js resets renderer.info after it, so count the casters
+   *  here): objects with castShadow, visible, inside the shadow camera frustum (frustum-culled ones only) */
+  shadowStats() {
+    if (!this.sun.castShadow || !this.renderer.shadowMap.enabled) return { on: false, calls: 0, triangles: 0 };
+    const cam = this.sun.shadow.camera; cam.updateMatrixWorld();
+    const fr = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    let calls = 0, tris = 0;
+    const walk = (o) => {
+      if (!o.visible) return;
+      if ((o.isMesh || o.isInstancedMesh) && o.castShadow && (!o.frustumCulled || fr.intersectsObject(o))) {
+        const g = o.geometry, n = g.index ? g.index.count : (g.attributes.position?.count || 0);
+        const inst = o.isInstancedMesh ? o.count : (g.isInstancedBufferGeometry ? g.instanceCount : 1);
+        if (inst > 0 && n > 0) { calls++; tris += n / 3 * inst; }
+      }
+      for (const c of o.children) walk(c);
+    };
+    walk(this.scene);
+    return { on: true, calls, triangles: Math.round(tris), mapSize: this.sun.shadow.mapSize.x, extentM: 2 * this.shadowR };
   }
 
   renderOnce(target = null) {
