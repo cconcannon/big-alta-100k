@@ -16,12 +16,14 @@ import * as THREE from 'three';
 import { treeGeometries, shrubGeometries } from '../shared/trees.js';
 import { buildBuildings, setWindowLight } from '../shared/buildings.js';
 import { worldToLL } from './geo.js';
+import { Footbridges } from '../shared/footbridges.js';
 // historic Army posts: white clapboard, red pitched roofs
 const POSTS = [[37.829, 37.8375, -122.4825, -122.4715], [37.8295, 37.8365, -122.5405, -122.5265]];
 const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b => la > b[0] && la < b[1] && lo > b[2] && lo < b[3]); };
 
-const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu';
-const NEAR_BUDGET = 400, MID_BUDGET = 2600, FAR_BUDGET = 9000;      // tree instances in the view cone
+const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu', CEAN = SHRUB_SP.indexOf('n');
+const NEAR_MAX_R = 60;                                              // detailed crowns only within this distance
+const NEAR_BUDGET = 400, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instances in the view cone
 const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
 const FAR_R = 3200, SHRUB_FAR = 150;
@@ -66,6 +68,7 @@ export class Features {
     this.depthMat = patchVeg(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
     this.bmat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.blocks = new Map(); // name -> {state, obj, veg}
+    this.bridges = new Footbridges(app); this.group.add(this.bridges.group);
     this.key = '';
     const TG = treeGeometries(TREE_SP), SG = shrubGeometries(SHRUB_SP);
     const mk = (geo, cap, castShadow, mat) => {
@@ -79,7 +82,11 @@ export class Features {
       m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3); m.instanceColor.setUsage(THREE.DynamicDrawUsage);
       m.count = 0; m.visible = false; m.frustumCulled = false;
       m.castShadow = castShadow; m.receiveShadow = true; m.customDepthMaterial = this.depthMat;
-      m.userData.shared = true; m.userData.cap = cap;
+      m.userData.shared = true; m.userData.cap = cap; m.userData.nShadow = 0;
+      // sun shadow pass: only the first nShadow instances (those that can shadow the shadow-map
+      // frustum, sorted to the front by partition()) are submitted
+      m.onBeforeShadow = function () { this.userData.nMain = this.count; this.count = this.userData.nShadow; };
+      m.onAfterShadow = function () { this.count = this.userData.nMain; };
       this.group.add(m);
       return m;
     };
@@ -100,7 +107,7 @@ export class Features {
   stats() {
     let trees = 0, shrubs = 0, bld = 0; for (const e of this.blocks.values()) { trees += e.trees || 0; shrubs += e.shrubs || 0; bld += e.bld || 0; }
     let tris = 0; this.tm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.tree[i][l]; })); this.sm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.shrub[i][l]; }));
-    return { blocks: this.blocks.size, trees, shrubs, buildings: bld, drawn: { ...this.last }, vegTriangles: Math.round(tris) };
+    return { blocks: this.blocks.size, trees, shrubs, buildings: bld, drawn: { ...this.last }, vegTriangles: Math.round(tris), footbridges: this.bridges.stats() };
   }
   /** fraction of the sky hidden by tree crowns above world point (x, z), 0..1 (coarse, 8 m grid) */
   canopyCover(x, z) {
@@ -174,6 +181,8 @@ export class Features {
         o.x[i] = x0 + A[q] / 10; o.z[i] = z0 + A[q + 1] / 10; o.y[i] = A[q + 2] / 10;
         if (isTree) { o.h[i] = (hr & 511) / 4; o.r[i] = (hr >> 9) / 10; } else { o.h[i] = (hr & 255) / 50; o.r[i] = (hr >> 8) / 50; } // shrubs: horizontal scale w
         o.sp[i] = map[A[q + 4] & 255] ?? 0; o.fl[i] = (A[q + 4] >> 8) & 255;
+        // blue blossom ceanothus: 1-2.5 m tall, clumps up to ~4 m across (model extent 1.3 w)
+        if (!isTree && o.sp[i] === CEAN) { o.h[i] = Math.min(o.h[i], 2.4); o.r[i] = Math.min(o.r[i], 1.5, o.h[i] * 1.1); }
         const hh = hash(A[q] * 0.37, A[q + 1] * 0.61), h2 = hash(A[q] * 1.7 + 3.1, A[q + 1] * 0.9);
         o.rank[i] = hh * ((o.fl[i] & (F_EDGE | F_RIDGE)) ? 0.3 : 1);
         o.yaw[i] = h2 * 6.2832;
@@ -221,7 +230,21 @@ export class Features {
     const pitchDown = dir.y < -0.64; // looking steeply down: no horizontal cone
     const cx = Math.round(P.x / SN) * SN, cz = Math.round(P.z / SN) * SN;
     const hfov = Math.atan(Math.tan(cam.fov * Math.PI / 360) * Math.max(1, cam.aspect));
-    const key = `${cx},${cz},${pitchDown ? 'd' : yawQ},${Math.round(hfov * 50)},${this.blocks.size}`;
+    // sun shadow-map frustum (main.js updateShadows: square of half-size R around sun.target, seen along the sun)
+    const sun = this.app.sun, shOn = sun.castShadow && sun.shadow.camera;
+    let sk = 'n', SX = null;
+    if (shOn) {
+      const sd = new THREE.Vector3().subVectors(sun.position, sun.target.position).normalize();
+      const sq = [Math.round(sd.x * 60), Math.round(sd.y * 60), Math.round(sd.z * 60)];
+      const tq = [Math.round(sun.target.position.x / SN), Math.round(sun.target.position.y / SN), Math.round(sun.target.position.z / SN)];
+      sk = sq.join('/') + ':' + tq.join('/');
+      const m4 = new THREE.Matrix4().lookAt(new THREE.Vector3(sq[0], sq[1], sq[2]).normalize(), new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+      const ax = new THREE.Vector3().setFromMatrixColumn(m4, 0), ay = new THREE.Vector3().setFromMatrixColumn(m4, 1);
+      const c = new THREE.Vector3(tq[0] * SN, tq[1] * SN, tq[2] * SN), Rs = sun.shadow.camera.right;
+      // margin: quantisation of target (8 m) and of the sun direction (1/60 rad over ~150 m), plus 4 m
+      SX = { ax, ay, cx: c.dot(ax), cy: c.dot(ay), R: Rs + SN * 0.9 + 3 + 4 };
+    }
+    const key = `${cx},${cz},${pitchDown ? 'd' : yawQ},${Math.round(hfov * 50)},${this.blocks.size},${sk}`;
     if (key === this.key) return;
     this.key = key;
     const fa = yawQ * Math.PI / 8, fx = Math.sin(fa), fz = -Math.cos(fa);
@@ -249,6 +272,7 @@ export class Features {
     }
     let acc = 0, rNear = 150, rMid = 900;
     for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > NEAR_BUDGET * 0.9) { rNear = Math.max(25, Math.min(150, b * 4)); break; } }
+    rNear = Math.min(rNear, NEAR_MAX_R);
     acc = 0;
     for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > (NEAR_BUDGET + MID_BUDGET) * 0.9) { rMid = Math.max(rNear + 30, Math.min(900, b * 4)); break; } }
     let E = 0; for (let b = Math.floor(rMid / 4); b < hist.length; b++) { const d = (b + 0.5) * 4; E += hist[b] * Math.min(1, (rMid / d) ** 2); }
@@ -258,7 +282,14 @@ export class Features {
     acc = 0;
     for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; } }
     // ---- pass 2: fill instance buffers
-    const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]);
+    // per mesh: shadow casters fill from the front, the rest from the back; compacted afterwards
+    const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]), tb = this.tm.map(() => [0, 0, 0]), sb = this.sm.map(() => [0, 0]);
+    const inSh = (x, y, z, h, r) => {
+      if (!SX) return true;
+      const px = x * SX.ax.x + y * SX.ax.y + z * SX.ax.z - SX.cx, py = x * SX.ay.x + y * SX.ay.y + z * SX.ay.z - SX.cy;
+      return Math.abs(px) < SX.R + r + h * Math.abs(SX.ax.y) && Math.abs(py) < SX.R + r + h * Math.abs(SX.ay.y) + 6.5; // + corridor lift
+    };
+    const slot = (m, cnt, bc, sp, l, sh) => sh ? cnt[sp][l]++ : m.userData.cap - 1 - bc[sp][l]++;
     const put = (m, i, x, y, z, sx, sy, yaw, tint, ti, tr) => {
       const a = m.instanceMatrix.array, o = i * 16, c = Math.cos(yaw), s = Math.sin(yaw);
       a[o] = c * sx; a[o + 1] = 0; a[o + 2] = -s * sx; a[o + 3] = 0; a[o + 4] = 0; a[o + 5] = sy; a[o + 6] = 0; a[o + 7] = 0;
@@ -286,10 +317,11 @@ export class Features {
           if (!(T.fl[i] & F_EDGE)) w = Math.min(1.8, 1 / Math.sqrt(Math.max(p, 0.05)));
         }
         const sp = T.sp[i], m = this.tm[sp][l];
-        if (tc[sp][l] >= m.userData.cap) { if (l < 2 && tc[sp][2] < this.tm[sp][2].userData.cap) l = 2; else continue; }
+        if (tc[sp][l] + tb[sp][l] >= m.userData.cap) { if (l < 2 && tc[sp][2] + tb[sp][2] < this.tm[sp][2].userData.cap) l = 2; else continue; }
         const mm = this.tm[sp][l];
         const yaw = sp === cyp ? 0.35 + T.yaw[i] * 0.065 : T.yaw[i];
-        put(mm, tc[sp][l]++, T.x[i], T.y[i] - 0.3, T.z[i], T.r[i] * w, T.h[i], yaw, T.tint, i, (T.fl[i] & F_TRAIL) && T.trail ? T.trail.get(i) : null);
+        const sh = mm.castShadow && inSh(T.x[i], T.y[i], T.z[i], T.h[i], T.r[i] * w);
+        put(mm, slot(mm, tc, tb, sp, l, sh), T.x[i], T.y[i] - 0.3, T.z[i], T.r[i] * w, T.h[i], yaw, T.tint, i, (T.fl[i] & F_TRAIL) && T.trail ? T.trail.get(i) : null);
       }
       // shrubs / understory
       if (dc < sMid + 23) {
@@ -297,23 +329,28 @@ export class Features {
           const i = S.ord[k], d = Math.hypot(S.x[i] - cx, S.z[i] - cz);
           if (d > sMid) continue;
           const l = d < sNear ? 0 : 1, sp = S.sp[i], m = this.sm[sp][l];
-          if (sc[sp][l] >= m.userData.cap) continue;
-          put(m, sc[sp][l]++, S.x[i], S.y[i] - 0.15, S.z[i], S.r[i], S.h[i], S.yaw[i], S.tint, i, null);
+          if (sc[sp][l] + sb[sp][l] >= m.userData.cap) continue;
+          const sh = m.castShadow && inSh(S.x[i], S.y[i], S.z[i], S.h[i], S.r[i] * 1.3);
+          put(m, slot(m, sc, sb, sp, l, sh), S.x[i], S.y[i] - 0.15, S.z[i], S.r[i], S.h[i], S.yaw[i], S.tint, i, null);
         }
       }
     }
-    const fin = (m, n) => {
-      m.count = n; m.visible = n > 0;
+    const fin = (m, nf, nb) => {
+      const n = nf + nb, cap = m.userData.cap;
+      if (nb) for (const a of [m.instanceMatrix, m.instanceColor, m.geometry.attributes.aTrail]) a.array.copyWithin(nf * a.itemSize, (cap - nb) * a.itemSize, cap * a.itemSize);
+      m.count = n; m.visible = n > 0; m.userData.nShadow = m.castShadow ? nf : 0;
+      L.shadowInst += m.userData.nShadow;
       if (!n) return;
       for (const a of [m.instanceMatrix, m.instanceColor, m.geometry.attributes.aTrail]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
     };
-    const L = this.last; L.near = L.mid = L.far = L.snear = L.smid = 0;
-    this.tm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, tc[s][l]); L[['near', 'mid', 'far'][l]] += tc[s][l]; }));
-    this.sm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, sc[s][l]); L[['snear', 'smid'][l]] += sc[s][l]; }));
+    const L = this.last; L.near = L.mid = L.far = L.snear = L.smid = L.shadowInst = 0;
+    this.tm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, tc[s][l], tb[s][l]); L[['near', 'mid', 'far'][l]] += tc[s][l] + tb[s][l]; }));
+    this.sm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, sc[s][l], sb[s][l]); L[['snear', 'smid'][l]] += sc[s][l] + sb[s][l]; }));
     L.rNear = rNear; L.rMid = rMid; L.k = +kf.toFixed(3); L.sNear = sNear; L.sMid = sMid;
   }
-  update(t, L) {
+  update(t, L, p) {
     this.sync();
+    this.bridges.update(p);
     if (L) setWindowLight(1.4 * L.exposure * L.lightsOn); // ~1.4 cd/m2 curtained domestic windows (kept below clipping so the warm tint survives)
     this.partition();
   }

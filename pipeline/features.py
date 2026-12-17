@@ -15,7 +15,7 @@ from shapely.geometry import Polygon
 from common import *
 from sources import chm_grid, naip_grid, dem_grid, bilinear
 from overture import fetch
-from terrain import to_world_geom, bbox_ll, course_dense, TDIR
+from terrain import to_world_geom, bbox_ll, course_dense, lake_level, TDIR
 import forest
 
 
@@ -70,7 +70,13 @@ def build_features(ix, iz, course, force=False):
         bl.append(dict(p=[[round((x - x0) * 10), round((z - z0) * 10)] for x, z in zip(xs[:-1], zs[:-1])], y=round(base * 10), h=round(h * 10),
                        roof=roof if roof in ("flat", "hip", "gable", "pyramidal") else "flat", rc="%02x%02x%02x" % tuple(rc), wc=b.get("facade_color") or "",
                        name=(b.get("names") or {}).get("primary") or "", cls=b.get("class") or ""))
-    # ------------------------------------------------ inland water surfaces (lagoons, ponds) clipped to the block
+    water = water_polys(x0, z0, x1, z1)
+    write_json(fp, dict(block=name, x0=x0, z0=z0, buildings=bl, water=water, **veg))
+    log(f"features {name}: {veg['tn']} trees, {veg['sn']} shrubs {counts}, {len(veg['trail'])} trail records, {len(bl)} buildings, {len(water)} water polygons, {fp.stat().st_size / 1048576:.2f} MiB")
+
+
+def water_polys(x0, z0, x1, z1):
+    """Inland water surfaces (lagoons, ponds) clipped to the block, at the terrain's per-lake level."""
     water = []
     box = Polygon([(x0, z0), (x1, z0), (x1, z1), (x0, z1)])
     for f in fetch("base/water", *bbox_ll(x0, z0, x1, z1, 10)):
@@ -80,20 +86,28 @@ def build_features(ix, iz, course, force=False):
         gw = to_world_geom(g)
         if gw.area < 150:
             continue
-        # level: hydro-flattened lidar inside the full polygon
-        bx0, bz0, bx1, bz1 = gw.bounds
-        from terrain import rasterize_world
-        nx, nz = max(4, int((bx1 - bx0) / 2)), max(4, int((bz1 - bz0) / 2))
-        dg = dem_grid(bx0, bz0, bx1, bz1, nx, nz)
-        msk = rasterize_world([(gw, 1)], bx0, bz0, bx1, bz1, nx, nz).astype(bool)
-        vals = dg[msk & ~np.isnan(dg)]
-        level = float(np.percentile(vals, 30)) if vals.size else 0.0
-        level = max(level, 0.0)
+        # level: the same per-lake level the terrain uses for its water mask and bed (terrain.lake_level:
+        # 30th percentile of the hydro-flattened DEM over the whole polygon, identical in every block)
+        level = lake_level(f["id"], gw)
         cl = gw.buffer(1.5).intersection(box)  # slight overlap onto the shore hides the seam
         for part in (cl.geoms if hasattr(cl, "geoms") else [cl]):
             if part.geom_type != "Polygon" or part.area < 20:
                 continue
             part = part.simplify(0.5)
             water.append(dict(p=[[round((x - x0) * 10), round((z - z0) * 10)] for x, z in list(part.exterior.coords)[:-1]], y=round(level * 100), name=(f.get("names") or {}).get("primary") or ""))
-    write_json(fp, dict(block=name, x0=x0, z0=z0, buildings=bl, water=water, **veg))
-    log(f"features {name}: {veg['tn']} trees, {veg['sn']} shrubs {counts}, {len(veg['trail'])} trail records, {len(bl)} buildings, {len(water)} water polygons, {fp.stat().st_size / 1048576:.2f} MiB")
+    return water
+
+
+if __name__ == "__main__":
+    # python3 pipeline/features.py --relevel : rewrite only the water polygons of every existing near
+    # f.json (levels from terrain.lake_level), leaving vegetation and buildings untouched
+    import sys, json
+    if "--relevel" in sys.argv:
+        for fp in sorted(TDIR.glob("near_*.f.json")):
+            j = json.loads(fp.read_text())
+            if not j.get("water"):
+                continue
+            x0, z0 = j["x0"], j["z0"]
+            j["water"] = water_polys(x0, z0, x0 + NEAR_BLOCK, z0 + NEAR_BLOCK)
+            write_json(fp, j)
+            log(f"relevel {fp.name}: " + ", ".join(f"{w['name'] or '-'} {w['y'] / 100:.2f}" for w in j["water"]))
