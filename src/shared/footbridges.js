@@ -26,6 +26,9 @@ export class Footbridges {
     this.app = app; this.group = new THREE.Group(); this.group.name = 'footbridges';
     this.spans = (app.course.spans || []).filter(s => s.kind === 'footbridge');
     this.mat = structMaterial(app.terrain.uniforms, { color: 0xffffff, vertexColors: true, side: THREE.DoubleSide });
+    // the boxes below are wound inward (drawn double-sided; the shader flips normals); casting only the
+    // front-wound = far-side faces into the shadow map keeps shadow acne off the lit planks
+    this.mat.shadowSide = THREE.FrontSide;
     this.built = new Map(); // span index -> mesh
     this.centres = this.spans.map(s => app.course.at((s.d0 + s.d1) / 2, {}));
   }
