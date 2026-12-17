@@ -37,7 +37,7 @@ export function buildBuildings(list, opts = {}) {
           const px = a[0] + ux * sx + nx * 0.06, pz = a[1] + uz * sx + nz * 0.06, yb = y0 + 0.5 + 1.0 + f * 3.2;
           const w = 0.55, hh = 0.75;
           const q = [[-w, 0], [w, 0], [w, hh * 2], [-w, 0], [w, hh * 2], [-w, hh * 2]];
-          const warm = hv < 0.12 ? [1.0, 0.72, 0.42] : [1.0, 0.86, 0.66];
+          const warm = hv < 0.12 ? [1.0, 0.58, 0.26] : [1.0, 0.72, 0.42]; // incandescent / warm-white behind curtains
           for (const [du, dv] of q) { wpos.push(px + ux * du, yb + dv, pz + uz * du); wcol.push(...warm); }
         }
       }

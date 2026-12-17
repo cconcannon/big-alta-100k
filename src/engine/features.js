@@ -95,7 +95,7 @@ export class Features {
   }
   update(t, L) {
     this.sync();
-    if (L) setWindowLight(2.5 * L.exposure * L.lightsOn); // ~2.5 cd/m2 curtained domestic windows
+    if (L) setWindowLight(1.4 * L.exposure * L.lightsOn); // ~1.4 cd/m2 curtained domestic windows (kept below clipping so the warm tint survives)
     const cam = this.app.camera.position;
     for (const e of this.blocks.values()) {
       if (!e.sets || (e.lodAt && Math.hypot(e.lodAt.x - cam.x, e.lodAt.z - cam.z) < 40)) continue;
