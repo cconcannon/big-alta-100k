@@ -47,8 +47,8 @@ attribute vec4 aTrail;`).replace('#include <beginnormal_vertex>', `#include <beg
     vec2 u = vec2(cos(aTrail.z), sin(aTrail.z));
     vec2 rel = wp.xz - (base.xz + aTrail.xy);
     float lat = abs(rel.x * u.y - rel.y * u.x);
-    float yc = base.y + aTrail.w + 6.15;
-    float k = 1.0 - smoothstep(3.6, 5.2, lat);
+    float yc = base.y + aTrail.w + 6.3;
+    float k = 1.0 - smoothstep(4.3, 6.0, lat); // full lift to 4.3 m: margin for course curvature under the crown
     float ny = max(wp.y, mix(wp.y, yc, k));
     transformed.y += (ny - wp.y) / max(1e-3, length(instanceMatrix[1].xyz));
   }
@@ -123,18 +123,43 @@ export class Features {
       if (this.blocks.has(name)) continue;
       const b = T.nearIndex.get(name); if (!b || !b.f) continue;
       const e = { state: 'loading' }; this.blocks.set(name, e);
-      fetch(`data/terrain/${name}.f.json`).then(r => r.json()).then(j => {
+      fetch(`data/terrain/${name}.f.json`).then(r => r.json()).then(j => this.inflate(j)).then(j => {
         if (this.blocks.get(name) !== e) return;
         e.obj = this.build(j, e); e.state = 'ready'; this.group.add(e.obj); this.key = '';
       }).catch(err => { console.warn('features', name, err); e.state = 'ready'; });
     }
   }
-  /** decode vegetation (v1 lists or v2 packed) into per-block typed arrays sorted into cells */
+  /** version 3: inflate the planar cell-packed arrays into the version-2 Int16 tuples
+   *  [x dm, z dm, y dm, hr|hw, code]; ground heights from the terrain (blocks are resident) */
+  async inflate(j) {
+    if (!(j.v >= 3)) return j;
+    const H = this.app.terrain, cs = j.cell || 32, nc = Math.round(2048 / cs);
+    const unz = async (s) => new Uint8Array(await new Response(new Blob([b64(s, Uint8Array)]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
+    const conv = (u, n, wide) => {
+      const cnt = new Uint16Array(u.buffer, 0, nc * nc), ox = u.subarray(nc * nc * 2, nc * nc * 2 + n), oz = u.subarray(nc * nc * 2 + n, nc * nc * 2 + 2 * n);
+      const off = nc * nc * 2 + 2 * n, dv = new DataView(u.buffer);
+      const A = new Int16Array(n * 5);
+      let i = 0;
+      for (let c = 0; c < nc * nc; c++) for (let k = 0; k < cnt[c]; k++, i++) {
+        const lx = (c % nc) * cs + (ox[i] + 0.5) / 8, lz = Math.floor(c / nc) * cs + (oz[i] + 0.5) / 8;
+        A[i * 5] = Math.round(lx * 10); A[i * 5 + 1] = Math.round(lz * 10);
+        A[i * 5 + 2] = Math.round(H.heightAt(j.x0 + lx, j.z0 + lz) * 10);
+        A[i * 5 + 3] = dv.getUint16(off + i * 2, true);
+        A[i * 5 + 4] = wide ? dv.getUint16(off + n * 2 + i * 2, true) : u[off + n * 2 + i];
+      }
+      return A;
+    };
+    j._T = conv(await unz(j.tz), j.tn, true); j._S = conv(await unz(j.sz), j.sn, false);
+    return j;
+  }
+  /** decode vegetation (v1 lists or v2/v3 packed) into per-block typed arrays sorted into cells */
   decode(j) {
     const x0 = j.x0, z0 = j.z0;
     let nt, ns, T, S;
     const t = {}, s = {};
-    if (j.v >= 2) {
+    if (j.v >= 3) {
+      nt = j.tn; ns = j.sn; T = j._T; S = j._S;
+    } else if (j.v >= 2) {
       nt = j.tn; ns = j.sn; T = b64(j.tp, Int16Array); S = b64(j.sp, Int16Array);
     } else { // version 1 (segment 1): [[x, z, y, h, r, sp]], shrubs [[x, z, y, h]]
       nt = j.trees.length; ns = j.shrubs.length; T = new Int16Array(nt * 5); S = new Int16Array(ns * 5);

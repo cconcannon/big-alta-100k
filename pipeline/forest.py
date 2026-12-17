@@ -17,20 +17,24 @@ Shrubs and understory:
   s coastal scrub (coyote brush, sage)     x chaparral (manzanita, chamise)     n ceanothus (in bloom)
   f sword fern                             u huckleberry / hazel / sapling understory
 
-Packed encoding (f.json version 2), all little-endian, base64:
-  tp: Int16 x5 per tree  [x dm, z dm (block-relative), y dm, hr, code | flags << 8]
-      hr read as uint16: bits 0-8 height in 0.25 m (<= 127.75 m), bits 9-15 crown radius in 0.1 m (<= 12.7 m)
-  sp: Int16 x5 per shrub [x dm, z dm, y dm, hw, code]
-      hw read as uint16: bits 0-7 height in 2 cm (<= 5.1 m), bits 8-15 half width in 2 cm (<= 5.1 m)
-  code = index into SPECIES (trees) / SHRUBS (shrubs);
-  flags: 1 forest edge, 2 ridge silhouette, 4 sub-canopy (understory tree), 8 has a trail record
-  trail: [[tree index, dx dm, dz dm, trail direction mrad, corridor ground dy dm], ...]
-         offset from the trunk to the nearest course point, the course direction there (atan2(dz, dx))
-         and the highest ground within 3.5 m of the course there, relative to the tree base.
+Packed encoding (f.json version 3; version 2 / 1 files are still read by the runtime):
+  tz, sz: base64 of zlib-deflated planar arrays, plants sorted by 32 m cell (cell = cz * 64 + cx
+      from the block origin, 64 x 64 cells), then by x:
+        Uint16 count[4096] per cell | Uint8 ox[n] | Uint8 oz[n] (offset in the cell, 1/8 m)
+        trees  (tn): Uint16 hr[n] | Uint16 code[n]
+        shrubs (sn): Uint16 hw[n] | Uint8 code[n]
+      hr: bits 0-8 height in 0.25 m (<= 127.75 m), bits 9-15 crown radius in 0.1 m (<= 12.7 m)
+      hw: bits 0-7 height in 2 cm, bits 8-15 horizontal scale w in 2 cm (model radius ~1.2 w)
+      tree code: species index into SPECIES | flags << 8; shrub code: index into SHRUBS
+      flags: 1 forest edge / open-grown, 2 ridge silhouette, 4 sub-canopy (understory tree), 8 trail record
+      Ground height is not stored: the runtime takes it from the terrain (Terrain.heightAt).
+  trail: [[tree index, dx dm, dz dm, course direction mrad, corridor ground dy dm], ...]: offset from
+      the trunk to the nearest course point, the course direction there (atan2(dz, dx)) and the
+      highest ground within 4.3 m of the course under the crown, relative to the tree's ground.
   cc: Uint8 CCN x CCN canopy cover (fraction of sky hidden by crowns, 0..255), cell centres at
       (i + 0.5) * NEAR_BLOCK / CCN from the block origin.
 """
-import base64, math
+import base64, math, zlib
 import numpy as np
 from scipy.ndimage import gaussian_filter, maximum_filter, distance_transform_edt, zoom as ndzoom
 from scipy.spatial import cKDTree
@@ -42,7 +46,7 @@ SHRUBS = "sxnfu"
 CCN = 128
 SHRUB_R = 60.0         # shrubs / chaparral clumps within this distance of the course
 UNDER_R = 32.0         # ferns and understory shrubs within this distance
-FAR_KEEP = 220.0       # beyond this distance from the course, interior canopy is thinned (see build)
+FAR_KEEP = 170.0       # beyond this distance from the course, interior canopy is thinned (see build)
 SUBCANOPY_R = 140.0    # sub-canopy trees (only visible from under the canopy) within this distance
 WINDBREAK_LON = -122.545  # east of this (Marin Headlands): planted coastal windbreak species
 # Model geometry (src/shared/trees.js, normalised to height 1, crown radius 1): horizontal extent
@@ -55,8 +59,27 @@ SHRUB_EXT = 1.35       # shrub models: horizontal extent in units of w
 CORR_CROWN, CORR_TRUNK, CORR_H = 3.5, 2.5, 6.0  # trail corridor contract (README, brief contract 3)
 
 
-def b64(a):
-    return base64.b64encode(np.ascontiguousarray(a, "<i2").tobytes()).decode()
+CELL = 32.0   # packing cell (m); NEAR_BLOCK / CELL cells per side
+
+
+def _cells(lx, lz):
+    n = int(NEAR_BLOCK / CELL)
+    return np.clip((lz // CELL).astype(int), 0, n - 1) * n + np.clip((lx // CELL).astype(int), 0, n - 1)
+
+
+def _cell_order(lx, lz):
+    return np.lexsort((lx, _cells(lx, lz)))
+
+
+def _pack(lx, lz, cols):
+    """planar, cell-sorted, deflated, base64 (see the format notes at the top)"""
+    n = int(NEAR_BLOCK / CELL)
+    c = _cells(lx, lz)
+    cnt = np.bincount(c, minlength=n * n).astype("<u2")
+    ox = np.clip(np.floor((lx - (c % n) * CELL) * 8), 0, 255).astype(np.uint8)
+    oz = np.clip(np.floor((lz - (c // n) * CELL) * 8), 0, 255).astype(np.uint8)
+    parts = [cnt.tobytes(), ox.tobytes(), oz.tobytes()] + [np.ascontiguousarray(a, a.dtype.newbyteorder("<")).tobytes() for a in cols]
+    return base64.b64encode(zlib.compress(b"".join(parts), 9)).decode()
 
 
 def spacing(h):
@@ -157,7 +180,8 @@ class Block:
 
 
 # ---------------------------------------------------------------- placement
-def place_trees(B, rng):
+def place_trees(B, rng, fill=True):
+    """fill=False (Headlands windbreak region): CHM maxima only, as in segment 1"""
     n = B.n
     chs = B.chs
     # anchors: canopy-height maxima (window 7 m)
@@ -168,7 +192,7 @@ def place_trees(B, rng):
     X, Z, Hh, A = [ax], [az], [ah], [np.ones(len(ax), bool)]
     acc = np.stack([ax, az], 1)
     # fill: jittered grids from the widest spacing class to the narrowest
-    for S in (11.0, 8.6, 6.8, 5.4, 4.3, 3.5):
+    for S in ((11.0, 8.6, 6.8, 5.4, 4.3, 3.5) if fill else ()):
         g = np.arange(S / 2, n, S)
         gx, gz = np.meshgrid(g, g)
         px = (gx + rng.uniform(-0.35, 0.35, gx.shape) * S).ravel(); pz = (gz + rng.uniform(-0.35, 0.35, gz.shape) * S).ravel()
@@ -193,15 +217,15 @@ def place_trees(B, rng):
         hh = B.at1(B.chmax, px, pz) * rng.uniform(0.88, 1.02, len(px))
         X.append(px); Z.append(pz); Hh.append(hh); A.append(np.zeros(len(px), bool))
         acc = np.concatenate([acc, np.stack([px, pz], 1)])
-    x = np.concatenate(X); z = np.concatenate(Z); h = np.concatenate(Hh) * 1.05; anchor = np.concatenate(A)
+    x = np.concatenate(X); z = np.concatenate(Z); h = np.concatenate(Hh) * (1.05 if fill else 1.08); anchor = np.concatenate(A)
     # crown radius: from spacing in closed canopy, from the CHM blob for isolated trees
     cov = B.at1(B.cover15, x, z)
     r = 0.62 * spacing(h) * rng.uniform(0.9, 1.15, len(x))
-    iso = anchor & (cov < 0.45)
+    iso = anchor & (cov < 0.45) if fill else anchor
     for k in np.nonzero(iso)[0]:
         i, j = int(x[k] - B.x0), int(z[k] - B.z0)
         win = B.chs[max(0, j - 9):j + 10, max(0, i - 9):i + 10]
-        r[k] = math.sqrt((win > h[k] * 0.45).sum() / math.pi) * 0.9
+        r[k] = math.sqrt((win > h[k] * 0.45).sum() / math.pi) * (0.9 if fill else 0.85)
     r = np.clip(r, 1.2, 9.0)
     return x, z, h, r, cov
 
@@ -227,7 +251,7 @@ def classify(B, x, z, h, cov, rng, windbreak):
     lh = lambda a, b: _sig((h - a) / b)
     S = {}
     tallc = np.clip(0.55 * conif + 0.45 * lh(20, 4), 0, 1)     # conifer likelihood (imagery + height)
-    S["r"] = (0.4 + 0.6 * tallc) * lh(17, 3) * (0.2 + 1.8 * valley + 1.2 * wet) * (0.6 + 0.6 * np.clip(asp, -0.5, 1)) * (0.6 + lh(30, 4)) * _sig((560 - y) / 40) * (cov > 0.5)
+    S["r"] = (0.4 + 0.6 * tallc) * lh(15, 3) * (0.2 + 2.6 * valley + 2.0 * wet) * (0.6 + 0.6 * np.clip(asp, -0.5, 1)) * (0.6 + lh(30, 4)) * _sig((560 - y) / 40) * (cov > 0.5)
     S["d"] = tallc * lh(11, 3) * (0.45 + 1.0 * (1 - valley)) * (0.7 + 0.3 * (cov < 0.7))
     broad = (1 - tallc)
     S["b"] = broad * lh(6, 2) * _sig((22 - h) / 3) * (0.35 + cov) * (0.6 + 0.5 * valley + 0.3 * np.clip(asp, 0, 1))
@@ -250,13 +274,63 @@ def classify(B, x, z, h, cov, rng, windbreak):
 
 
 def corridor(B, x, z, h, r, spc, rng):
-    """Enforce the trail corridor: trunks >= 2.5 m from the centreline (pushed sideways), shrink small
-    crowns, and give larger crowns a trail record so the renderer keeps their foliage >= 6 m above
-    the corridor ground. Returns x, z, r, keep mask, trail records (index -> tuple)."""
+    """Enforce the trail corridor: trunks >= 2.5 m from the centreline (pushed away, dropped if that
+    fails), crowns of small trees narrowed, and larger crowns given a trail record so the renderer
+    keeps their foliage >= 6 m above the corridor ground. Switchbacks (several course legs under one
+    crown) cannot be described by one record: such crowns are narrowed or the tree dropped.
+    Returns x, z, r, keep mask, trail records (index -> tuple)."""
     keep = np.ones(len(x), bool)
     rec = {}
     if B.ctree is None:
         return x, z, r, keep, rec
+    cd = B.cd
+    P = np.stack([cd["x"], cd["z"]], 1)
+    ext_t = np.array([TRUNK_EXT[SPECIES[s]] for s in spc]); ext_c = np.array([CROWN_EXT[SPECIES[s]] for s in spc])
+    cb = np.array([CROWN_BASE[SPECIES[s]] for s in spc])
+    d, _ = B.course_near(x, z)
+    cand = np.nonzero(d < CORR_CROWN + ext_c * r + 1.0)[0]
+    for k in cand:
+        need = CORR_TRUNK + ext_t[k] * r[k] + 0.15
+        for it in range(4):
+            dk, jj = B.ctree.query([x[k], z[k]])
+            if dk >= need:
+                break
+            vx, vz = x[k] - P[jj, 0], z[k] - P[jj, 1]
+            L = math.hypot(vx, vz)
+            if L < 1e-3:
+                vx, vz, L = 1.0, 0.0, 1.0
+            x[k] = P[jj, 0] + vx / L * (need + 0.05); z[k] = P[jj, 1] + vz / L * (need + 0.05)
+        dk, jj = B.ctree.query([x[k], z[k]])
+        if dk < need:
+            keep[k] = False; continue
+        reach = ext_c[k] * r[k]
+        if dk - reach >= CORR_CROWN:
+            continue
+        idx = np.array(B.ctree.query_ball_point([x[k], z[k]], reach + CORR_CROWN + 1.6))
+        if not len(idx):
+            continue
+        # highest corridor ground under the crown: course points and +-3.5 m to each side
+        a, b = max(0, jj - 3), min(len(P) - 1, jj + 3)
+        ux, uz = P[b, 0] - P[a, 0], P[b, 1] - P[a, 1]; L = math.hypot(ux, uz) or 1.0; ux, uz = ux / L, uz / L
+        off = np.array([-4.3, -2.15, 0.0, 2.15, 4.3])
+        gx = (P[idx, 0][:, None] + (-uz) * off[None, :]).ravel(); gz = (P[idx, 1][:, None] + ux * off[None, :]).ravel()
+        gy = float(B.height(gx, gz).max())
+        ybase = float(B.height(x[k], z[k]))
+        if ybase + h[k] * cb[k] >= gy + CORR_H + 0.3:
+            continue  # crown already above the corridor
+        legs = (idx.max() - idx.min()) * 0.5 > 2 * (reach + CORR_CROWN + 1.6) + 6
+        # course curving away from the record's straight line under the crown (> 0.7 m) also counts
+        legs = legs or float(np.abs((P[idx, 0] - P[jj, 0]) * uz - (P[idx, 1] - P[jj, 1]) * ux).max()) > 0.7
+        if h[k] < 8.0 or legs:
+            rr = (dk - CORR_CROWN - 0.15) / ext_c[k]
+            if rr < (0.9 if h[k] < 8.0 else 1.4):
+                keep[k] = False
+            else:
+                r[k] = min(r[k], rr)
+            continue
+        # tall enough: foliage over the corridor is lifted in the vertex shader
+        rec[k] = (P[jj, 0] - x[k], P[jj, 1] - z[k], math.atan2(uz, ux), gy)
+    return x, z, r, keep, rec
     cd = B.cd
     ext_t = np.array([TRUNK_EXT[SPECIES[s]] for s in spc]); ext_c = np.array([CROWN_EXT[SPECIES[s]] for s in spc])
     cb = np.array([CROWN_BASE[SPECIES[s]] for s in spc])
@@ -335,7 +409,7 @@ def shrubs(B, trees_xz, rng):
         w = min(hgt * rng.uniform(0.85, 1.5) * (1.2 if isx else 1.0), 2.6 if isx else 1.9)  # model radius ~1.2 w: clumps <= ~6 m wide
         out.append((x, z, yy, hgt, w, code))
     # ---- forest understory (under closed canopy only): sword fern, huckleberry / hazel / saplings
-    px, pz = sample(UNDER_R, 1 / 9.0)
+    px, pz = sample(UNDER_R, 1 / 10.0)
     cov = B.at1(B.cover5, px, pz); ch = B.at1(B.chs, px, pz)
     y = B.height(px, pz)
     north = B.atk(B.north, px, pz); valley = _sig(-B.atk(B.tpi, px, pz) / 4)
@@ -371,7 +445,7 @@ def build(x0, z0, x1, z1, H, cd, rng, name=None, course=None):
     """-> dict of f.json v2 vegetation fields, plus counts for the log"""
     B = Block(x0, z0, x1, z1, H, cd, name)
     windbreak = B.lon > WINDBREAK_LON
-    x, z, h, r, cov = place_trees(B, rng)
+    x, z, h, r, cov = place_trees(B, rng, fill=not windbreak)
     sp, y, valley, tpi2 = classify(B, x, z, h, cov, rng, windbreak)
     # sub-canopy trees under tall closed forest near the course (seen only from below)
     sub = np.zeros(len(x), bool)
@@ -409,22 +483,27 @@ def build(x0, z0, x1, z1, H, cd, rng, name=None, course=None):
         keep &= ~thin
         r = np.where((flags & 3) == 0, np.minimum(r / np.sqrt(q), 12.0), r)
     idx = np.nonzero(keep)[0]
+    idx = idx[_cell_order(x[idx] - x0, z[idx] - z0)]
     remap = {int(k): i for i, k in enumerate(idx)}
     trail = []
     for k, (dx, dz, ang, gy) in sorted(rec.items()):
         if k in remap:
             flags[k] |= 8
             trail.append([remap[k], round(dx * 10), round(dz * 10), round(ang * 1000), round((gy - y[k]) * 10)])
-    hr = np.clip(np.round(h * 4), 0, 511) + np.clip(np.round(r * 10), 0, 127) * 512
-    T = np.stack([np.round((x - x0) * 10), np.round((z - z0) * 10), np.round(y * 10), hr.astype(np.int64) - (hr >= 32768) * 65536, sp + flags * 256], 1)[idx].astype(np.int16)
+    trail.sort()
+    hr = (np.clip(np.round(h * 4), 0, 511) + np.clip(np.round(r * 10), 0, 127) * 512).astype(np.uint16)
+    code = (sp + flags * 256).astype(np.uint16)
     S = shrubs(B, np.stack([x[idx], z[idx]], 1), rng)
-    hw = np.clip(np.round(S[:, 3] * 50), 1, 255) + np.clip(np.round(S[:, 4] * 50), 1, 255) * 256
-    Sp = np.stack([np.round((S[:, 0] - x0) * 10), np.round((S[:, 1] - z0) * 10), np.round(S[:, 2] * 10), hw - (hw >= 32768) * 65536, S[:, 5]], 1).astype(np.int16) if len(S) else np.zeros((0, 5), np.int16)
+    so = _cell_order(S[:, 0] - x0, S[:, 1] - z0) if len(S) else np.zeros(0, int)
+    S = S[so]
+    hw = (np.clip(np.round(S[:, 3] * 50), 1, 255) + np.clip(np.round(S[:, 4] * 50), 1, 255) * 256).astype(np.uint16)
     cc = canopy_cover_grid(B)
-    counts = {c: int(((T[:, 4] & 255) == i).sum()) for i, c in enumerate(SPECIES)}
-    counts.update({c: int((Sp[:, 4] == i).sum()) for i, c in enumerate(SHRUBS)})
-    out = dict(v=2, species=SPECIES, shrub_species=SHRUBS, tn=len(T), tp=b64(T.ravel()), sn=len(Sp), sp=b64(Sp.ravel()), trail=trail,
-               ccn=CCN, cc=base64.b64encode(cc.tobytes()).decode())
+    counts = {c: int((sp[idx] == i).sum()) for i, c in enumerate(SPECIES)}
+    counts.update({c: int((S[:, 5] == i).sum()) for i, c in enumerate(SHRUBS)})
+    out = dict(v=3, species=SPECIES, shrub_species=SHRUBS, cell=CELL, tn=len(idx), sn=len(S),
+               tz=_pack(x[idx] - x0, z[idx] - z0, [hr[idx], code[idx]]),
+               sz=_pack(S[:, 0] - x0, S[:, 1] - z0, [hw, S[:, 5].astype(np.uint8)]),
+               trail=trail, ccn=CCN, cc=base64.b64encode(cc.tobytes()).decode())
     return out, counts
 
 
