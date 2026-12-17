@@ -121,7 +121,7 @@ def canopy_along(x, z, chunk=500):
     return gaussian_filter1d(out, 5, mode="nearest")
 
 
-def map_match(px, pz, lines, canopy=None):
+def map_match(px, pz, lines, canopy=None, exclude=None):
     """Viterbi map matching of resampled track nodes onto candidate lines.
     States per node: the nearest point of up to MM_K distinct lines within MM_R, plus 'unmatched'.
     Emission: Gaussian in the GPS-to-line distance plus a heading term. Transition: along the same
@@ -152,6 +152,8 @@ def map_match(px, pz, lines, canopy=None):
         sg = sig[i]
         c = np.where(d < 2 * sg, 0.5 * (d / sg) ** 2, 2.0 + (d - 2 * sg) / sg) + (ang / 35.0) ** 2
         c[ang > 75] = 1e9
+        if exclude and i in exclude:
+            c[np.isin(S[idx], list(exclude[i]))] = 1e9
         order = np.lexsort((c, S[idx]))
         sv = S[idx][order]; first = np.ones(len(order), bool); first[1:] = sv[1:] != sv[:-1]
         best = order[first]
@@ -191,8 +193,46 @@ def map_match(px, pz, lines, canopy=None):
     return mx, mz, seg, u, dirn
 
 
+def pass_consistency(px, pz, d, seg, lines, r=12.0, min_dd=100.0):
+    """Repeated passes over the same ground (out-and-backs, loops) must use the same mapped line.
+    Where two passes whose GPS tracks lie within r m are matched to two different parallel lines
+    (duplicate digitisations of one road), keep the line closer to the GPS of both passes and exclude
+    the other for those nodes. Returns {node: {excluded line ids}} for a second matching pass."""
+    from shapely.geometry import LineString, Point
+    tree = cKDTree(np.stack([px, pz], 1))
+    pairs = tree.query_pairs(r, output_type="ndarray")
+    pairs = pairs[np.abs(d[pairs[:, 0]] - d[pairs[:, 1]]) > min_dd]
+    pairs = pairs[(seg[pairs[:, 0]] >= 0) & (seg[pairs[:, 1]] >= 0) & (seg[pairs[:, 0]] != seg[pairs[:, 1]])]
+    if not len(pairs):
+        return {}
+    geo = {}
+    def dist(k, i):
+        if k not in geo:
+            geo[k] = LineString(np.stack([lines[k]["x"], lines[k]["z"]], 1))
+        return geo[k].distance(Point(px[i], pz[i]))
+    groups = {}
+    for i, j in pairs:
+        a, b = sorted((int(seg[i]), int(seg[j])))
+        groups.setdefault((a, b), set()).update((int(i), int(j)))
+    excl = {}
+    for (a, b), nodes in groups.items():
+        nodes = sorted(nodes)
+        if len(nodes) < 10:
+            continue
+        # parallel duplicates: both lines near every paired node
+        da = np.array([dist(a, i) for i in nodes]); db = np.array([dist(b, i) for i in nodes])
+        if np.median(np.abs(da - db)) > 15 or max(np.median(da), np.median(db)) > 20:
+            continue
+        lose = b if da.mean() <= db.mean() else a
+        for i in nodes:
+            for k in range(max(0, i - 15), min(len(px), i + 16)):   # and 30 m around, so no switch back
+                excl.setdefault(k, set()).add(lose)
+        log(f"repeated pass: lines {a}/{b} ({lines[a]['name']}/{lines[b]['name']}): keep {a if lose == b else b} for {len(nodes)} nodes")
+    return excl
+
+
 MISDRAWN_OPEN = 0.35    # canopy fraction below which GPS is trusted over a mapped line
-MISDRAWN_OFFSET = 7.0   # m: sustained GPS-to-line offset that means the mapped line is drawn off the trail
+MISDRAWN_OFFSET = 5.0   # m: sustained GPS-to-line offset that means the mapped line is drawn off the trail
 MISDRAWN_LEN = 60.0     # m: ... sustained over at least this distance
 SHORT_RATIO = 0.6       # matched line length / distance travelled over 100 m below which the map lacks switchbacks
 
@@ -308,6 +348,9 @@ def build_course():
     log(f"map-matching {len(d)} nodes against {len(lines)} lines")
     canopy = canopy_along(px, pz)
     mx, mz, seg, u, dirn = map_match(px, pz, lines, canopy)
+    excl = pass_consistency(px, pz, d, seg, lines)
+    if excl:
+        mx, mz, seg, u, dirn = map_match(px, pz, lines, canopy, excl)
     matched = seg >= 0
     log(f"matched {matched.mean()*100:.1f}% of nodes")
     seg = reject_misdrawn(px, pz, mx, mz, seg, canopy)
