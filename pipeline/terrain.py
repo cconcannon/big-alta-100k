@@ -310,6 +310,7 @@ def build_near(ix, iz, course, force=False):
         land = hc > SEA_LEVEL - 0.5
         g2 = ghost & land
         col = pushpull_fill(col, binary_dilation(g2, iterations=2))
+    col = __import__("forest").floor_colour(col, x0, z0, x1, z1)  # [hook:B] under-canopy duff colour (pipeline/forest.py)
     cov = path_coverage(x0, z0, x1, z1, NEAR_CRES, cd)
     Image.fromarray(col).save(cp, quality=84, optimize=True)
     Image.fromarray(np.round(np.clip(cov, 0, 1) * 255).astype(np.uint8)).save(mp, optimize=True)

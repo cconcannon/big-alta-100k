@@ -1,22 +1,93 @@
-// Per-near-block scenery (trees, shrubs, buildings, inland water) created when the
-// terrain block becomes resident and disposed when it is evicted.
+// Per-near-block scenery: vegetation (trees, shrubs, understory), buildings and inland water.
+//
+// Vegetation is drawn through one InstancedMesh per species and level of detail for the whole
+// scene (not per block), so draw calls stay ~constant (<= 10 tree species x 3 LODs + 5 shrub
+// species x 2) however many blocks are resident. Each block keeps its plants in 32 m cells sorted
+// by a per-plant rank; the LOD partition is recomputed whenever the camera pose, snapped to an 8 m
+// grid and 1/16 turn of heading, changes. It is therefore a pure function of the camera pose.
+//   * a horizontal view cone (with margins) culls cells beyond 40 m
+//   * the nearest NEAR_BUDGET trees get the detailed model, the next MID_BUDGET the mid model
+//   * beyond that, trees are thinned with keep-probability p ~ (rMid/d)^2 scaled to FAR_BUDGET;
+//     thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover; forest-edge and
+//     ridge trees rank first so silhouettes and edges stay intact
+// Foliage over the trail corridor is lifted in the vertex shader (trail records from the
+// pipeline), so no crown geometry is below 6 m within 3.5 m of the course centreline.
 import * as THREE from 'three';
-import { speciesGeometries, farGeometries } from '../shared/trees.js';
+import { treeGeometries, shrubGeometries } from '../shared/trees.js';
 import { buildBuildings, setWindowLight } from '../shared/buildings.js';
 import { worldToLL } from './geo.js';
 // historic Army posts: white clapboard, red pitched roofs
 const POSTS = [[37.829, 37.8375, -122.4825, -122.4715], [37.8295, 37.8365, -122.5405, -122.5265]];
 const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b => la > b[0] && la < b[1] && lo > b[2] && lo < b[3]); };
 
+const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu';
+const NEAR_BUDGET = 420, MID_BUDGET = 3000, FAR_BUDGET = 12000;     // tree instances in the view cone
+const SNEAR_BUDGET = 420, SMID_BUDGET = 2600;                       // shrub / understory instances
+const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
+const FAR_R = 3200, SHRUB_FAR = 150;
+const F_EDGE = 1, F_RIDGE = 2, F_SUB = 4, F_TRAIL = 8;
+
+function b64(s, T) { const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new T(u.buffer); }
+const hash = (x, z) => { let n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453; return n - Math.floor(n); };
+
+// corridor lift + per-instance tint for the Lambert vegetation material
+function patchVeg(mat) {
+  mat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>
+attribute float aPart;
+attribute vec4 aTrail;`).replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>
+  // foliage: normals biased upwards. Stands for light transmitted and scattered through leaves,
+  // which keeps crown undersides lit by the sky instead of black (a crown is not an opaque shell).
+  if (aPart > 0.5) objectNormal = normalize(objectNormal + vec3(0.0, 1.1, 0.0));`).replace('#include <begin_vertex>', `#include <begin_vertex>
+#ifdef USE_INSTANCING
+  if (aTrail.w > -900.0 && aPart > 0.5) {
+    // keep foliage >= 6 m above the corridor ground within 3.5 m of the course centreline
+    vec3 wp = (instanceMatrix * vec4(transformed, 1.0)).xyz;
+    vec3 base = instanceMatrix[3].xyz;
+    vec2 u = vec2(cos(aTrail.z), sin(aTrail.z));
+    vec2 rel = wp.xz - (base.xz + aTrail.xy);
+    float lat = abs(rel.x * u.y - rel.y * u.x);
+    float yc = base.y + aTrail.w + 6.15;
+    float k = 1.0 - smoothstep(3.6, 5.2, lat);
+    float ny = max(wp.y, mix(wp.y, yc, k));
+    transformed.y += (ny - wp.y) / max(1e-3, length(instanceMatrix[1].xyz));
+  }
+#endif`);
+  };
+  mat.customProgramCacheKey = () => 'veg1';
+  return mat;
+}
+
 export class Features {
   constructor(app) {
-    this.app = app; this.group = new THREE.Group();
-    this.geo = speciesGeometries(1); this.geoLo = speciesGeometries(0); this.geoFar = farGeometries();
-    this.mat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.lodAt = new THREE.Vector3(1e9, 0, 0);
+    this.app = app; this.group = new THREE.Group(); this.group.name = 'features';
+    this.mat = patchVeg(new THREE.MeshLambertMaterial({ vertexColors: true }));
+    this.fernMat = patchVeg(new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    this.depthMat = patchVeg(new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking }));
     this.bmat = new THREE.MeshLambertMaterial({ vertexColors: true });
-    this.blocks = new Map(); // name -> {state, obj}
-    this.dummy = new THREE.Object3D();
+    this.blocks = new Map(); // name -> {state, obj, veg}
+    this.key = '';
+    const TG = treeGeometries(TREE_SP), SG = shrubGeometries(SHRUB_SP);
+    const mk = (geo, cap, castShadow, mat) => {
+      const g = new THREE.BufferGeometry();
+      for (const [k, a] of Object.entries(geo.attributes)) g.setAttribute(k, a);
+      const tr = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4).fill(-1000), 4); tr.setUsage(THREE.DynamicDrawUsage);
+      g.setAttribute('aTrail', tr);
+      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
+      const m = new THREE.InstancedMesh(g, mat, cap);
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      m.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(cap * 3).fill(1), 3); m.instanceColor.setUsage(THREE.DynamicDrawUsage);
+      m.count = 0; m.visible = false; m.frustumCulled = false;
+      m.castShadow = castShadow; m.receiveShadow = true; m.customDepthMaterial = this.depthMat;
+      m.userData.shared = true; m.userData.cap = cap;
+      this.group.add(m);
+      return m;
+    };
+    this.tm = [...TREE_SP].map(k => [mk(TG.hi[k], NEAR_BUDGET, true, this.mat), mk(TG.mid[k], MID_BUDGET, true, this.mat), mk(TG.far[k], FAR_BUDGET, false, this.mat)]);
+    this.sm = [...SHRUB_SP].map(k => [mk(SG.hi[k], SNEAR_BUDGET, true, k === 'f' ? this.fernMat : this.mat), mk(SG.mid[k], SMID_BUDGET, false, k === 'f' ? this.fernMat : this.mat)]);
+    this.tris = { tree: [...TREE_SP].map(k => [TG.hi[k], TG.mid[k], TG.far[k]].map(g => g.attributes.position.count / 3)), shrub: [...SHRUB_SP].map(k => [SG.hi[k], SG.mid[k]].map(g => g.attributes.position.count / 3)) };
+    this.hist = new Float32Array(Math.ceil(FAR_R / 4) + 2);
+    this.last = { near: 0, mid: 0, far: 0, snear: 0, smid: 0, rNear: 0, rMid: 0, k: 1 };
   }
   settled() {
     for (const s of this.app.terrain.near.slots) {
@@ -26,12 +97,27 @@ export class Features {
     }
     return true;
   }
-  stats() { let trees = 0, shrubs = 0, bld = 0; for (const e of this.blocks.values()) { trees += e.trees || 0; shrubs += e.shrubs || 0; bld += e.bld || 0; } return { blocks: this.blocks.size, trees, shrubs, buildings: bld }; }
+  stats() {
+    let trees = 0, shrubs = 0, bld = 0; for (const e of this.blocks.values()) { trees += e.trees || 0; shrubs += e.shrubs || 0; bld += e.bld || 0; }
+    let tris = 0; this.tm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.tree[i][l]; })); this.sm.forEach((L, i) => L.forEach((m, l) => { tris += m.count * this.tris.shrub[i][l]; }));
+    return { blocks: this.blocks.size, trees, shrubs, buildings: bld, drawn: { ...this.last }, vegTriangles: Math.round(tris) };
+  }
+  /** fraction of the sky hidden by tree crowns above world point (x, z), 0..1 (coarse, 8 m grid) */
+  canopyCover(x, z) {
+    const ix = Math.floor(x / 2048), iz = Math.floor(z / 2048);
+    const e = this.blocks.get(`near_${ix < 0 ? 'm' : 'p'}${String(Math.abs(ix)).padStart(2, '0')}_${iz < 0 ? 'm' : 'p'}${String(Math.abs(iz)).padStart(2, '0')}`);
+    const v = e && e.veg; if (!v || !v.cc) return 0;
+    const n = v.ccn, fx = (x - v.x0) / 2048 * n - 0.5, fz = (z - v.z0) / 2048 * n - 0.5;
+    const i0 = Math.max(0, Math.min(n - 2, Math.floor(fx))), j0 = Math.max(0, Math.min(n - 2, Math.floor(fz)));
+    const tx = Math.max(0, Math.min(1, fx - i0)), tz = Math.max(0, Math.min(1, fz - j0)), c = v.cc;
+    const a = c[j0 * n + i0] * (1 - tx) + c[j0 * n + i0 + 1] * tx, b = c[(j0 + 1) * n + i0] * (1 - tx) + c[(j0 + 1) * n + i0 + 1] * tx;
+    return (a * (1 - tz) + b * tz) / 255;
+  }
   sync() {
     const T = this.app.terrain;
     const resident = new Set(T.near.slots.filter(s => s.state === 'ready').map(s => s.name));
     for (const [name, e] of this.blocks) {
-      if (!resident.has(name)) { if (e.obj) { this.group.remove(e.obj); e.obj.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); } this.blocks.delete(name); }
+      if (!resident.has(name)) { if (e.obj) { this.group.remove(e.obj); e.obj.traverse(o => { if (o.geometry && !o.userData.shared) o.geometry.dispose(); }); } this.blocks.delete(name); this.key = ''; }
     }
     for (const name of resident) {
       if (this.blocks.has(name)) continue;
@@ -39,50 +125,59 @@ export class Features {
       const e = { state: 'loading' }; this.blocks.set(name, e);
       fetch(`data/terrain/${name}.f.json`).then(r => r.json()).then(j => {
         if (this.blocks.get(name) !== e) return;
-        e.obj = this.build(j, e); e.state = 'ready'; this.group.add(e.obj);
+        e.obj = this.build(j, e); e.state = 'ready'; this.group.add(e.obj); this.key = '';
       }).catch(err => { console.warn('features', name, err); e.state = 'ready'; });
     }
+  }
+  /** decode vegetation (v1 lists or v2 packed) into per-block typed arrays sorted into cells */
+  decode(j) {
+    const x0 = j.x0, z0 = j.z0;
+    let nt, ns, T, S;
+    const t = {}, s = {};
+    if (j.v >= 2) {
+      nt = j.tn; ns = j.sn; T = b64(j.tp, Int16Array); S = b64(j.sp, Int16Array);
+    } else { // version 1 (segment 1): [[x, z, y, h, r, sp]], shrubs [[x, z, y, h]]
+      nt = j.trees.length; ns = j.shrubs.length; T = new Int16Array(nt * 5); S = new Int16Array(ns * 5);
+      j.trees.forEach((q, i) => { T.set([q[0], q[1], q[2], Math.min(511, Math.round(q[3] / 2.5)) | (Math.min(127, q[4]) << 9), Math.max(0, TREE_SP.indexOf(q[5]))], i * 5); });
+      j.shrubs.forEach((q, i) => { const h = q[3] / 10, w = h * (0.9 + ((q[0] * 31 + q[1] * 17) % 100) / 120); S.set([q[0], q[1], q[2], Math.min(255, Math.round(h * 50)) | (Math.min(255, Math.round(w * 50)) << 8), 0], i * 5); });
+    }
+    const unpack = (A, n, isTree) => {
+      const o = { n, x: new Float32Array(n), z: new Float32Array(n), y: new Float32Array(n), h: new Float32Array(n), r: new Float32Array(n), sp: new Uint8Array(n), fl: new Uint8Array(n), rank: new Float32Array(n), tint: new Float32Array(n * 3), yaw: new Float32Array(n), trail: null };
+      const spc = isTree ? (j.species || TREE_SP) : (j.shrub_species || SHRUB_SP), map = [...spc].map(c => Math.max(0, (isTree ? TREE_SP : SHRUB_SP).indexOf(c)));
+      for (let i = 0; i < n; i++) {
+        const q = i * 5, hr = A[q + 3] & 0xffff;
+        o.x[i] = x0 + A[q] / 10; o.z[i] = z0 + A[q + 1] / 10; o.y[i] = A[q + 2] / 10;
+        if (isTree) { o.h[i] = (hr & 511) / 4; o.r[i] = (hr >> 9) / 10; } else { o.h[i] = (hr & 255) / 50; o.r[i] = (hr >> 8) / 50; } // shrubs: horizontal scale w
+        o.sp[i] = map[A[q + 4] & 255] ?? 0; o.fl[i] = (A[q + 4] >> 8) & 255;
+        const hh = hash(A[q] * 0.37, A[q + 1] * 0.61), h2 = hash(A[q] * 1.7 + 3.1, A[q + 1] * 0.9);
+        o.rank[i] = hh * ((o.fl[i] & (F_EDGE | F_RIDGE)) ? 0.3 : 1);
+        o.yaw[i] = h2 * 6.2832;
+        const br = 0.86 + 0.28 * hash(A[q] * 0.13, A[q + 1] * 0.29), hu = (hash(A[q] * 0.71, A[q + 1] * 0.43) - 0.5) * 0.12;
+        o.tint[i * 3] = br * (1 + hu); o.tint[i * 3 + 1] = br; o.tint[i * 3 + 2] = br * (1 - hu);
+      }
+      // cells sorted by rank
+      const cell = new Uint16Array(n);
+      for (let i = 0; i < n; i++) cell[i] = Math.min(NC - 1, Math.max(0, Math.floor((o.x[i] - x0) / CELL))) + NC * Math.min(NC - 1, Math.max(0, Math.floor((o.z[i] - z0) / CELL)));
+      const ord = Array.from({ length: n }, (_, i) => i).sort((a, b) => cell[a] - cell[b] || o.rank[a] - o.rank[b]);
+      o.ord = Uint32Array.from(ord); o.start = new Uint32Array(NC * NC + 1);
+      for (let i = 0; i < n; i++) o.start[cell[i] + 1]++;
+      for (let c = 0; c < NC * NC; c++) o.start[c + 1] += o.start[c];
+      return o;
+    };
+    t.v = unpack(T, nt, true); s.v = unpack(S, ns, false);
+    // trail records: [i, dx, dz, angle mrad, corridor ground dy dm] -> per tree vec4 (dx, dz, angle, dy incl. the 0.3 m sink)
+    if (j.trail && j.trail.length) {
+      const tr = t.v.trail = new Map();
+      for (const q of j.trail) tr.set(q[0], [q[1] / 10, q[2] / 10, q[3] / 1000, q[4] / 10 + 0.3]);
+    }
+    const cc = j.cc ? b64(j.cc, Uint8Array) : null;
+    return { x0, z0, trees: t.v, shrubs: s.v, cc, ccn: j.ccn || 0 };
   }
   build(j, e) {
     const g = new THREE.Group(); g.name = j.block;
     const x0 = j.x0, z0 = j.z0;
-    const bySp = {};
-    for (const t of j.trees) (bySp[t[5]] ||= []).push(t);
-    e.trees = j.trees.length; e.shrubs = j.shrubs.length; e.bld = j.buildings.length;
-    const d = this.dummy;
-    // instance matrices are kept per species; update() splits them into a detailed near set and a
-    // cheap far set around the camera (and drops far shrubs), re-partitioning every ~40 m of camera motion
-    e.sets = [];
-    const mk = (sp, n, cols) => {
-      const hi = new THREE.InstancedMesh(this.geo[sp] || this.geo.o, this.mat, n), lo = new THREE.InstancedMesh(this.geoLo[sp] || this.geoLo.o, this.mat, n);
-      const far = new THREE.InstancedMesh(this.geoFar[sp] || this.geoFar.o, this.mat, n);
-      hi.userData.shared = lo.userData.shared = far.userData.shared = true; hi.frustumCulled = lo.frustumCulled = far.frustumCulled = false;
-      g.add(hi, lo, far);
-      return { sp, hi, lo, far, M: new Float32Array(n * 16), P: new Float32Array(n * 2), n, shrub: sp === 's' };
-    };
-    for (const [sp, list] of Object.entries(bySp)) {
-      const set = mk(sp, list.length);
-      list.forEach((t, i) => {
-        const h = t[3] / 10, r = t[4] / 10;
-        const yaw = ((t[0] * 7 + t[1] * 13) % 628) / 100;
-        d.position.set(x0 + t[0] / 10, t[2] / 10 - 0.3, z0 + t[1] / 10);
-        d.rotation.set(0, sp === 'c' ? 0.35 + ((t[0] * 3) % 40) / 100 : yaw, 0); // cypress: shared wind-shear direction
-        d.scale.set(r, h, r);
-        d.updateMatrix(); d.matrix.toArray(set.M, i * 16); set.P[i * 2] = d.position.x; set.P[i * 2 + 1] = d.position.z;
-      });
-      e.sets.push(set);
-    }
-    if (j.shrubs.length) {
-      const set = mk('s', j.shrubs.length);
-      j.shrubs.forEach((s, i) => {
-        const h = s[3] / 10; const w = h * (0.9 + ((s[0] * 31 + s[1] * 17) % 100) / 120);
-        d.position.set(x0 + s[0] / 10, s[2] / 10 - 0.15, z0 + s[1] / 10);
-        d.rotation.set(0, ((s[0] * 3 + s[1] * 11) % 628) / 100, 0);
-        d.scale.set(w, h, w); d.updateMatrix(); d.matrix.toArray(set.M, i * 16); set.P[i * 2] = d.position.x; set.P[i * 2 + 1] = d.position.z;
-      });
-      e.sets.push(set);
-    }
-    e.lodAt = null;
+    e.veg = this.decode(j);
+    e.trees = e.veg.trees.n; e.shrubs = e.veg.shrubs.n; e.bld = j.buildings.length;
     if (j.buildings.length) {
       const list = j.buildings.map(b => { const p = b.p.map(q => [x0 + q[0] / 10, z0 + q[1] / 10]); return { ...b, p, y: b.y / 10, h: b.h / 10, style: inPost(p[0][0], p[0][1]) ? 'post' : '' }; });
       g.add(buildBuildings(list, { material: this.bmat }));
@@ -93,26 +188,108 @@ export class Features {
     }
     return g;
   }
+  /** LOD partition for the camera pose (snapped), see header */
+  partition() {
+    const cam = this.app.camera, P = cam.position;
+    const dir = new THREE.Vector3(); cam.getWorldDirection(dir);
+    const SN = 8, yawQ = Math.round(Math.atan2(dir.x, -dir.z) / (Math.PI / 8));
+    const pitchDown = dir.y < -0.64; // looking steeply down: no horizontal cone
+    const cx = Math.round(P.x / SN) * SN, cz = Math.round(P.z / SN) * SN;
+    const hfov = Math.atan(Math.tan(cam.fov * Math.PI / 360) * Math.max(1, cam.aspect));
+    const key = `${cx},${cz},${pitchDown ? 'd' : yawQ},${Math.round(hfov * 50)},${this.blocks.size}`;
+    if (key === this.key) return;
+    this.key = key;
+    const fa = yawQ * Math.PI / 8, fx = Math.sin(fa), fz = -Math.cos(fa);
+    const half = hfov + Math.PI / 16 + 0.12;
+    const blocks = [...this.blocks.values()].filter(e => e.veg);
+    // ---- pass 1: candidate cells, histograms of plant counts by distance
+    const cells = [];
+    const hist = this.hist; hist.fill(0); const shist = new Float32Array(SHRUB_FAR / 2 + 2);
+    for (const e of blocks) {
+      const v = e.veg;
+      for (let c = 0; c < NC * NC; c++) {
+        const nt = v.trees.start[c + 1] - v.trees.start[c], ns = v.shrubs.start[c + 1] - v.shrubs.start[c];
+        if (!nt && !ns) continue;
+        const ccx = v.x0 + ((c % NC) + 0.5) * CELL, ccz = v.z0 + (Math.floor(c / NC) + 0.5) * CELL;
+        const dx = ccx - cx, dz = ccz - cz, d = Math.hypot(dx, dz);
+        if (d > FAR_R + 23) continue;
+        if (d > 40 + 23 && !pitchDown) {
+          const ang = Math.acos(Math.max(-1, Math.min(1, (dx * fx + dz * fz) / d)));
+          if (ang > half + Math.atan(23 / d)) continue;
+        }
+        cells.push(v, c, d);
+        hist[Math.min(hist.length - 1, Math.floor(d / 4))] += nt;
+        if (d < SHRUB_FAR + 23) shist[Math.min(shist.length - 1, Math.floor(d / 2))] += ns;
+      }
+    }
+    let acc = 0, rNear = 150, rMid = 900;
+    for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > NEAR_BUDGET * 0.9) { rNear = Math.max(25, Math.min(150, b * 4)); break; } }
+    acc = 0;
+    for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > (NEAR_BUDGET + MID_BUDGET) * 0.9) { rMid = Math.max(rNear + 30, Math.min(900, b * 4)); break; } }
+    let E = 0; for (let b = Math.floor(rMid / 4); b < hist.length; b++) { const d = (b + 0.5) * 4; E += hist[b] * Math.min(1, (rMid / d) ** 2); }
+    const kf = Math.min(1, FAR_BUDGET * 0.9 / Math.max(1, E));
+    let sNear = 45, sMid = SHRUB_FAR; acc = 0;
+    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > SNEAR_BUDGET * 0.9) { sNear = Math.max(12, Math.min(45, b * 2)); break; } }
+    acc = 0;
+    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; } }
+    // ---- pass 2: fill instance buffers
+    const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]);
+    const put = (m, i, x, y, z, sx, sy, yaw, tint, ti, tr) => {
+      const a = m.instanceMatrix.array, o = i * 16, c = Math.cos(yaw), s = Math.sin(yaw);
+      a[o] = c * sx; a[o + 1] = 0; a[o + 2] = -s * sx; a[o + 3] = 0; a[o + 4] = 0; a[o + 5] = sy; a[o + 6] = 0; a[o + 7] = 0;
+      a[o + 8] = s * sx; a[o + 9] = 0; a[o + 10] = c * sx; a[o + 11] = 0; a[o + 12] = x; a[o + 13] = y; a[o + 14] = z; a[o + 15] = 1;
+      const ic = m.instanceColor.array; ic[i * 3] = tint[ti * 3]; ic[i * 3 + 1] = tint[ti * 3 + 1]; ic[i * 3 + 2] = tint[ti * 3 + 2];
+      const at = m.geometry.attributes.aTrail.array;
+      if (tr) { at[i * 4] = tr[0]; at[i * 4 + 1] = tr[1]; at[i * 4 + 2] = tr[2]; at[i * 4 + 3] = tr[3]; } else at[i * 4 + 3] = -1000;
+    };
+    const cyp = TREE_SP.indexOf('c');
+    for (let q = 0; q < cells.length; q += 3) {
+      const v = cells[q], c = cells[q + 1], dc = cells[q + 2];
+      const T = v.trees, S = v.shrubs;
+      // trees
+      const a0 = T.start[c], a1 = T.start[c + 1];
+      const pc = dc - 23 > rMid ? kf * Math.min(1, (rMid / dc) ** 2) : 1;
+      for (let k = a0; k < a1; k++) {
+        const i = T.ord[k];
+        const d = Math.hypot(T.x[i] - cx, T.z[i] - cz);
+        let l = d < rNear ? 0 : d < rMid ? 1 : 2;
+        if ((T.fl[i] & F_SUB) && (l === 2 || d > 160)) continue;
+        let w = 1;
+        if (l === 2) {
+          const p = pc < 1 ? pc : kf * Math.min(1, (rMid / d) ** 2);
+          if (T.rank[i] >= p) { if (pc < 1) break; else continue; } // sorted by rank: the rest of the cell is thinned too
+          if (!(T.fl[i] & F_EDGE)) w = Math.min(1.8, 1 / Math.sqrt(Math.max(p, 0.05)));
+        }
+        const sp = T.sp[i], m = this.tm[sp][l];
+        if (tc[sp][l] >= m.userData.cap) { if (l < 2 && tc[sp][2] < this.tm[sp][2].userData.cap) l = 2; else continue; }
+        const mm = this.tm[sp][l];
+        const yaw = sp === cyp ? 0.35 + T.yaw[i] * 0.065 : T.yaw[i];
+        put(mm, tc[sp][l]++, T.x[i], T.y[i] - 0.3, T.z[i], T.r[i] * w, T.h[i], yaw, T.tint, i, (T.fl[i] & F_TRAIL) && T.trail ? T.trail.get(i) : null);
+      }
+      // shrubs / understory
+      if (dc < sMid + 23) {
+        for (let k = S.start[c]; k < S.start[c + 1]; k++) {
+          const i = S.ord[k], d = Math.hypot(S.x[i] - cx, S.z[i] - cz);
+          if (d > sMid) continue;
+          const l = d < sNear ? 0 : 1, sp = S.sp[i], m = this.sm[sp][l];
+          if (sc[sp][l] >= m.userData.cap) continue;
+          put(m, sc[sp][l]++, S.x[i], S.y[i] - 0.15, S.z[i], S.r[i], S.h[i], S.yaw[i], S.tint, i, null);
+        }
+      }
+    }
+    const fin = (m, n) => {
+      m.count = n; m.visible = n > 0;
+      if (!n) return;
+      for (const a of [m.instanceMatrix, m.instanceColor, m.geometry.attributes.aTrail]) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
+    };
+    const L = this.last; L.near = L.mid = L.far = L.snear = L.smid = 0;
+    this.tm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, tc[s][l]); L[['near', 'mid', 'far'][l]] += tc[s][l]; }));
+    this.sm.forEach((ms, s) => ms.forEach((m, l) => { fin(m, sc[s][l]); L[['snear', 'smid'][l]] += sc[s][l]; }));
+    L.rNear = rNear; L.rMid = rMid; L.k = +kf.toFixed(3); L.sNear = sNear; L.sMid = sMid;
+  }
   update(t, L) {
     this.sync();
     if (L) setWindowLight(1.4 * L.exposure * L.lightsOn); // ~1.4 cd/m2 curtained domestic windows (kept below clipping so the warm tint survives)
-    const cam = this.app.camera.position;
-    for (const e of this.blocks.values()) {
-      if (!e.sets || (e.lodAt && Math.hypot(e.lodAt.x - cam.x, e.lodAt.z - cam.z) < 40)) continue;
-      e.lodAt = { x: cam.x, z: cam.z };
-      for (const st of e.sets) {
-        const rNear = st.shrub ? 90 : 220, rMid = st.shrub ? 300 : 900, rFar = st.shrub ? 900 : 6000;
-        let nh = 0, nl = 0, nf = 0; const H = st.hi.instanceMatrix.array, L = st.lo.instanceMatrix.array, FA = st.far.instanceMatrix.array;
-        for (let i = 0; i < st.n; i++) {
-          const dd = Math.hypot(st.P[i * 2] - cam.x, st.P[i * 2 + 1] - cam.z);
-          if (dd < rNear) H.set(st.M.subarray(i * 16, i * 16 + 16), 16 * nh++);
-          else if (dd < rMid) L.set(st.M.subarray(i * 16, i * 16 + 16), 16 * nl++);
-          else if (dd < rFar) FA.set(st.M.subarray(i * 16, i * 16 + 16), 16 * nf++);
-        }
-        st.hi.count = nh; st.lo.count = nl; st.far.count = nf;
-        st.hi.instanceMatrix.needsUpdate = st.lo.instanceMatrix.needsUpdate = st.far.instanceMatrix.needsUpdate = true;
-        st.hi.visible = nh > 0; st.lo.visible = nl > 0; st.far.visible = nf > 0;
-      }
-    }
+    this.partition();
   }
 }
