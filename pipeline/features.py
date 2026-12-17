@@ -33,7 +33,8 @@ def build_features(ix, iz, course, force=False):
     H = heights_of(name)
     res = NEAR_BLOCK / (NEAR_HRES - 1)
     hat = lambda xs, zs: bilinear(H, (np.asarray(xs) - x0) / res, (np.asarray(zs) - z0) / res)
-    rng = np.random.default_rng(ix * 1000 + iz)
+    seed = ix * 1000 + iz   # blocks west/north of the origin have negative indices; seeds must be >= 0
+    rng = np.random.default_rng(seed if seed >= 0 else (1 << 31) - seed)
     # ------------------------------------------------ trees from canopy height (1 m)
     n = int(NEAR_BLOCK)
     chm = np.nan_to_num(chm_grid(x0, z0, x1, z1, n, n)).astype(np.float32)
