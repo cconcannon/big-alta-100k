@@ -87,7 +87,7 @@ if (!has('skip-playback')) {
   for (const km of kms) {
     for (const cam of ['chase', 'first']) {
       const s = await page.evaluate(async ([km, cam]) => { const BA = window.BA; BA.setCamera(cam); const ts = performance.now(); BA.seekKm(km); await BA.settle(90000); const readyMs = performance.now() - ts; BA.renderOnce(); const s = BA.getState(); const T = BA.app.terrain;
-        return { km: +(s.distance / 1000).toFixed(3), t: +s.t.toFixed(1), cam, readyMs: Math.round(readyMs), near: s.tiles.near, mid: s.tiles.mid.length, loads: s.tiles.loads, unloads: s.tiles.unloads, nearUnder: T.hasNearAt(s.world.x, s.world.z), nearExists: s.nearPendingUnderRunner || T.hasNearAt(s.world.x, s.world.z), float: s.world.y - T.heightAt(s.world.x, s.world.z), span: !!BA.app.info.span, calls: s.drawCalls, tris: s.triangles, textures: s.textureCount, geometries: s.geometries, camAbove: s.cameraPos[1] - s.terrainUnderCamera, cover: BA.app.rig.debug?.cover ?? 0 }; }, [km, cam]);
+        return { km: +(s.distance / 1000).toFixed(3), t: +s.t.toFixed(1), cam, readyMs: Math.round(readyMs), near: s.tiles.near, mid: s.tiles.mid.length, loads: s.tiles.loads, unloads: s.tiles.unloads, nearUnder: T.hasNearAt(s.world.x, s.world.z), nearExists: s.nearPendingUnderRunner || T.hasNearAt(s.world.x, s.world.z), float: s.world.y - T.heightAt(s.world.x, s.world.z), span: !!BA.app.info.span, calls: s.drawCalls, tris: s.triangles, textures: s.textureCount, geometries: s.geometries, camAbove: s.cameraPos[1] - s.terrainUnderCamera, cover: BA.app.rig.debug?.cover ?? 0, terrainTris: T.stats.triangles }; }, [km, cam]);
       samples.push(s);
     }
   }
@@ -101,10 +101,10 @@ if (!has('skip-playback')) {
   const clear = (cam) => Math.min(...samples.filter(s => s.cam === cam).map(s => s.camAbove));
   const distinctNear = new Set(samples.flatMap(s => s.near)).size;
   const heavy = samples.reduce((a, s) => (s.tris > a.tris ? s : a), samples[0]);
-  ok('streaming', allUnder && (B - A < 4 || last.unloads > 0), { range: [A, B], step, samples: samples.length, sampleSeconds: Math.round(sampleMs / 1000), samplesWithoutNearData: samples.length - withData.length, distinctNearBlocksSeen: distinctNear, totalLoads: last.loads, totalUnloads: last.unloads, nearResidentAtEnd: last.near.length, nearBlockUnderRunnerEverySample: allUnder, maxSeekReadyMs: Math.max(...samples.map(s => s.readyMs)), medianSeekReadyMs: samples.map(s => s.readyMs).sort((a, b) => a - b)[samples.length >> 1] });
+  ok('streaming', allUnder && (B - A < 4 || last.unloads > 0), { range: [A, B], step, samples: samples.length, sampleSeconds: Math.round(sampleMs / 1000), samplesWithoutNearData: samples.length - withData.length, distinctNearBlocksSeen: distinctNear, totalLoads: last.loads, totalUnloads: last.unloads, nearResidentAtEnd: last.near.length, nearBlockUnderRunnerEverySample: allUnder, maxSeekReadyMs: Math.max(...samples.map(s => s.readyMs)), medianSeekReadyMs: (() => { const r = samples.filter(s => s.cam === 'chase').map(s => s.readyMs).sort((a, b) => a - b); return r[r.length >> 1]; })() });
   ok('runner_on_ground', maxFloat < 0.05, { maxAbsRunnerMinusTerrain_m: +maxFloat.toFixed(4), samples: grounded.length });
   ok('camera_above_terrain', clear('chase') > 0.3 && clear('first') > 0.3, { minChaseClearance_m: +clear('chase').toFixed(2), minFirstClearance_m: +clear('first').toFixed(2) });
-  ok('render_budgets', maxCalls <= 250 && maxTris <= 1.2e6, { maxDrawCalls: maxCalls, maxTriangles: maxTris, heaviest: { km: heavy.km, cam: heavy.cam, calls: heavy.calls, tris: heavy.tris }, maxTextures: Math.max(...samples.map(s => s.textures)) });
+  ok('render_budgets', maxCalls <= 250 && maxTris <= 1.2e6, { maxDrawCalls: maxCalls, maxTriangles: maxTris, samplesOverTriangleBudget: samples.filter(s => s.tris > 1.2e6).length, maxTerrainTriangles: Math.max(...samples.map(s => s.terrainTris || 0)), heaviest: { km: heavy.km, cam: heavy.cam, calls: heavy.calls, tris: heavy.tris }, maxTextures: Math.max(...samples.map(s => s.textures)) });
   fs.mkdirSync(path.join(root, 'verification/tmp'), { recursive: true });
   fs.writeFileSync(kmArg ? outFile.replace(/\.json$/, '_samples.json') : path.join(root, 'verification/streaming.json'), JSON.stringify(samples, null, 1));
 

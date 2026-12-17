@@ -5,9 +5,11 @@ A browser fly-through of the Big Alta 100K (Marin Headlands, 21 March 2026, star
 a pure function of race time `t` (seconds after the start): runner position and gait, camera, sun,
 sky, stars, lights, traffic. Video export renders frames offline from the same functions.
 
-**Built so far: km 0 – 10.4** (Fort Baker → under the Golden Gate Bridge → SCA Trail → Rodeo Valley
-→ Rodeo Beach, 06:00 – 06:52 PDT, all before sunrise). The rest of the timeline is shown hatched and
-cannot be selected until its data is built.
+**The whole course, 98.65 km, 06:00:00 – 16:58:51 PDT**, in eight segments (`src/segments/seg01` … `seg08`):
+Fort Baker → Rodeo Beach (km 0–10.4) → Muir Beach (19.9) → Stinson Beach (35.9) → Lake Lagunitas (57.4) →
+Azalea Hill (62.5) → Glen Drive, Fairfax (76.9) → Big Rock (84.7) → Marinwood (98.65). Segment 1 has its
+landmarks; segments 2–8 are registered stubs. Parts of the timeline whose data is not built are hatched and
+cannot be selected.
 
 ## Build and run
 
@@ -29,18 +31,65 @@ Checks (need Playwright installed globally, not a project dependency, and `ffpro
 ```sh
 npm run test:astro                 # sun position table
 node tools/shots.mjs               # §8 screenshot set -> verification/shots/ (also --quick, --only a,b, --views "name:t:cam:yaw:pitch:light;...")
-node tools/verify.mjs              # load + 30 s playback, streaming, budgets, 10 s offline export + ffprobe
+node tools/shots.mjs --km 0.9,19.9,57.4 --out verification/tmp/km   # race-light chase + first-person shots at those km
+node tools/verify.mjs              # standing checks over the built range, 20 s 720p export across a block boundary + ffprobe
+node tools/verify.mjs --km 40 60 --step 1 --skip-export   # the same checks sampled over any stretch
+node tools/verify.mjs --km 0 98.65 --step 2 --sweep --skip-export --skip-playback   # + 480x memory sweep
+node tools/ui_shots.mjs --km 19.88 # desktop (timeline tooltip, export dialog), phone portrait, no-WebGL message
 python3 tools/registration.py      # top-down bridge/track registration -> verification/registration.jpg
 ```
 
-Dev query parameters: `?t=900&cam=first&light=day&speed=60&yaw=150&pitch=20&quality=high&test=1&autoplay=0`.
+`verify.mjs` options: `--km A B` (default: the built range), `--step S` km between samples (default 0.5; each
+sample settles and renders both cameras, about 5–15 s each on software GL), `--params "unlock=1"` extra page
+parameters, `--sweep` (three passes at 480× over the range, then back to the start; `renderer.info.memory`,
+resident blocks and feature blocks must return to the baseline), `--skip-export`, `--skip-playback`,
+`--export-seconds N`. Results go to `verification/verify.json` (default range) or
+`verification/tmp/verify_kmA-B.json`. `shots.mjs` also takes `--speed N` (camera smoothing depends on the
+playback speed; default 5) and `--params`.
+
+Deep links and dev query parameters: `?km=36.2&cam=first&speed=5&light=race` (also `t=` race seconds,
+`yaw=`, `pitch=`, `skip=1` skip stops, `quality=high`, `test=1`, `autoplay=0`). `?unlock=1` (dev) opens every
+stretch of the timeline that has near tiles, whatever `built_km` says; `?unlock=all` opens the whole course on
+coarse terrain where tiles are missing. `node tools/build.mjs --scan` (dev) also ships tiles that are on disk
+but not yet in the manifest (a data build in progress), so `?unlock=1` can preview them.
 
 ## Controls
 
-Space play/pause · ←/→ seek 10 s (Shift: 2 min) · ↑/↓ speed 1× … 480× · C camera · L race/day light ·
-H hide HUD · F fullscreen · R recentre · drag to look (chase: orbit) · wheel/pinch zoom · click the
-elevation profile to seek. Export panel: range, speed, 720p/1080p, 30/60 fps, camera, HUD burn-in,
-light mode; Live record toggles a real-time MediaRecorder capture.
+Playback starts at **5×** (1 s of wall time = 5 s of race). Space play/pause · ←/→ seek 10 s (Shift: 2 min) ·
+↑/↓ speed 1× … 480× · `[` / `]` previous / next aid station · S skip aid-station stops · C camera ·
+L race/day light · H hide HUD · F fullscreen · R recentre · drag to look (chase: orbit) · wheel/pinch zoom.
+
+The top bar names the current segment. The timeline is the elevation profile of the whole 98.65 km with the
+eight segments as bands along its top (numbered), aid stations as white ticks, sunrise (07:10:58) in gold and
+the finish flag; hover it for km, clock time and place, click or drag to seek.
+
+**Stops** are derived from the 1 Hz `moving` stream (`Course.computeStops`): contiguous not-moving runs of at
+least 45 s, merged when within 30 m along the course (six stops, 22 min in all). While stopped the runner stands
+in an idle pose, the camera holds still and the HUD shows e.g. "Aid station · Muir Beach · stopped 1:24";
+names come from `AID_STATIONS` in `src/segments/index.js`. No aid-station props are drawn (there is no record
+of what stood there). "Skip stops" jumps over them during playback and in exports. At the finish (16:58:51)
+the runner stops, the HUD shows the finish time and playback pauses. While the near block under the runner is
+still loading, playback holds and a small "Loading terrain…" indicator shows instead of running onto coarse
+terrain; blocks are preloaded along the course ahead (about 25 s of wall time at the current speed).
+
+**Export** (Export button): range presets *current segment*, *whole course*, *custom km* or *custom clock
+time* range; speed 1× … 480× (defaults to the playback speed); 720p/1080p; 30/60 fps; camera; light; HUD
+burn-in; skip stops. The dialog shows the race and video duration, frame count, estimated file size and render
+time before starting (the whole course at 5× is about 2 h 12 min of video, ~3.1 GB at 720p30; estimates above
+4 GB are refused), then progress with ETA and Cancel. Frames are rendered offline, each a pure function of its
+race time, encoded with WebCodecs and muxed into 16 MiB pages that become Blobs as they fill (the browser can
+keep those on disk), so long exports are not held in one buffer. Files are named like
+`big-alta-100k_seg03-muir-beach-to-stinson-beach_chase_5x_720p.mp4`. Saving uses the host's `downloads`
+capability (requested at boot, never awaited by the UI) and falls back to an `<a download>` link. Record live
+captures the live view in real time with MediaRecorder.
+
+**Cameras.** Chase rides the course line an arc length behind the runner (6.5 m × zoom at ≤ 5×, further back
+at higher speeds), with its heading taken from the runner and the anchor averaged over a centred window of
+race time (0.45 s of wall time), so it follows switchbacks instead of swinging wide; above 20× it blends
+toward a time-smoothed course heading. It keeps terrain clearance along the line of sight, and under forest
+canopy (`features.canopyCover(x, z)` > 0.3) stays within 3 m of the centreline and below 5 m above the ground.
+First person: no roll, heading and pitch smoothed over a centred time window, head bob only below 4×.
+On portrait screens the chase camera backs off a little and centres the runner so it sits between the compact HUD (top) and the transport bar.
 
 Light modes: **Race light** (default) is the real sun for each instant. **Daylight** puts a fixed
 10:30 PDT sun in the sky for inspecting scenery and is labelled as not race-accurate.
@@ -72,7 +121,7 @@ src/
                      lighting/exposure, course streams, landmarks manager, features, video export
   shared/            reusable scenery: water, city lights, beacons, trees, buildings, structure material, SF skyline
   segments/          per-segment scenery (seg01_*.js) + index.js registry
-tools/               build.mjs (esbuild), serve.mjs (CSP), shots.mjs, verify.mjs, registration.py, test_astro.mjs
+tools/               build.mjs (esbuild), serve.mjs (CSP), shots.mjs, verify.mjs, ui_shots.mjs, registration.py, test_astro.mjs
 ```
 
 **Terrain.** One instanced draw of 33×33 vertex patches, CDLOD quadtree with 14 levels (leaf 32 m,
@@ -137,7 +186,7 @@ built once and reused by every range that needs it.
 2. Check the track (`tools/registration.py` pattern, or the timeline profile). Add
    `MANUAL_ELEVATION_SPANS` / `MANUAL_SURFACE_SPANS` in `pipeline/overrides.py` for bridges, stairs or
    boardwalks the DEM misses. Spans from Overture `is_bridge` / `is_tunnel` are added automatically.
-3. Create `src/segments/seg02_<name>.js` exporting
+3. Fill in `src/segments/segNN_<name>.js` (stubs for seg02 … seg08 exist), exporting
    `segment = { id, name, km: [a, b], places: [{km: [a, b], name}], landmarks(ctx) { return [...] } }`.
    * Each landmark is `{ id, lat, lon, viewRange, create(ctx) -> Object3D, update?(obj, st) }`.
    * Landmarks are created lazily when within `viewRange` and disposed beyond 1.25× that.

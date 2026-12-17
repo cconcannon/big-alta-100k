@@ -99,7 +99,9 @@ export class CameraRig {
     const d = c.distanceAt(t);
     const p = c.at(d, this._a);
     const px = p.x, pz = p.z;
-    const dist = 6.5 * this.zoom, height = 2.6 * Math.sqrt(this.zoom);
+    // portrait screens see less sideways: back off a little so the runner is not framed too tightly
+    const pz0 = 1 + 0.35 * smooth(1.0, 0.65, cam.aspect);
+    const dist = 6.5 * this.zoom * pz0, height = 2.6 * Math.sqrt(this.zoom) * pz0;
     const target = new THREE.Vector3(px, runnerY + 1.15, pz);
     // course-line anchor `dist` metres of arc behind the runner. Heading = smoothed runner minus smoothed
     // anchor, both averaged over a centred window of race time (0.45 s of wall time, at least 0.8 s), so the
