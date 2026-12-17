@@ -8,11 +8,12 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.spatial import cKDTree
 from shapely import wkb
-from common import RAW, OUT, ll_to_world, world_to_ll, write_json, log
+from common import ROOT, RAW, OUT, ll_to_world, world_to_ll, write_json, log
 from overture import fetch
 from sources import dem_grid, bilinear
 import overrides
 
+DEBUG = ROOT / "verification" / "tmp" / "track_debug.npz"
 DS = 2.0  # node spacing along the course (m)
 SNAP_R = 12.0
 PATH_CLASSES = {"path", "footway", "bridleway", "steps", "cycleway", "track", "pedestrian"}
@@ -73,7 +74,9 @@ def candidate_lines(bbox):
 
 
 def densify(lines, step=1.0, near=None):
-    P, T, S, F = [], [], [], []
+    """Points every `step` m along each candidate line: position, unit tangent, line index and
+    along-line distance u (m). Lines with no point within 400 m of the track are skipped."""
+    P, T, S, U = [], [], [], []
     for k, L in enumerate(lines):
         if near is not None:
             dd, _ = near.query(np.stack([L["x"], L["z"]], 1), distance_upper_bound=400)
@@ -85,65 +88,193 @@ def densify(lines, step=1.0, near=None):
         if total < 1:
             continue
         cum = np.concatenate([[0], np.cumsum(seglen)])
+        L["cum"] = cum
         u = np.arange(0, total, step)
         px = np.interp(u, cum, x); pz = np.interp(u, cum, z)
         i = np.clip(np.searchsorted(cum, u, side="right") - 1, 0, len(seglen) - 1)
         tx = np.diff(x)[i] / np.maximum(seglen[i], 1e-6); tz = np.diff(z)[i] / np.maximum(seglen[i], 1e-6)
-        P.append(np.stack([px, pz], 1)); T.append(np.stack([tx, tz], 1)); S.append(np.full(len(u), k)); F.append(u / total)
-    return np.concatenate(P), np.concatenate(T), np.concatenate(S), np.concatenate(F)
+        P.append(np.stack([px, pz], 1)); T.append(np.stack([tx, tz], 1)); S.append(np.full(len(u), k)); U.append(u)
+    return np.concatenate(P), np.concatenate(T), np.concatenate(S), np.concatenate(U)
 
 
-def map_match(px, pz, lines):
+# map-matching model (costs are in units of -log likelihood)
+MM_R = 30.0          # candidate search radius (m)
+MM_SIGMA_OPEN = 3.0  # GPS lateral error on open ground (m)
+MM_SIGMA_CANOPY = 9.0  # ... under full tree canopy (GPS wanders 10-20 m there)
+MM_UNMATCHED = 5.0   # emission cost of "off every mapped line" (= a line 15 m away in the open, 45 m under canopy)
+MM_K = 8             # candidate lines per node
+
+
+def canopy_along(x, z, chunk=500):
+    """Fraction of ground under >5 m canopy within ~15 m of each node (Meta/WRI canopy height)."""
+    from sources import chm_grid
+    out = np.zeros(len(x), np.float32)
+    for a in range(0, len(x), chunk):
+        b = min(len(x), a + chunk)
+        x0, x1 = math.floor(x[a:b].min() - 20), math.ceil(x[a:b].max() + 20)
+        z0, z1 = math.floor(z[a:b].min() - 20), math.ceil(z[a:b].max() + 20)
+        nx, nz = max(2, (x1 - x0) // 5), max(2, (z1 - z0) // 5)
+        g = np.nan_to_num(chm_grid(x0, z0, x1, z1, nx, nz), nan=0.0)
+        from scipy.ndimage import uniform_filter
+        cov = uniform_filter((g > 5).astype(np.float32), 7)
+        out[a:b] = bilinear(cov, (x[a:b] - x0) / ((x1 - x0) / nx) - 0.5, (z[a:b] - z0) / ((z1 - z0) / nz) - 0.5)
+    return gaussian_filter1d(out, 5, mode="nearest")
+
+
+def map_match(px, pz, lines, canopy=None):
     """Viterbi map matching of resampled track nodes onto candidate lines.
-    States per node: up to 6 nearest line points (distinct lines) + 'unmatched'."""
-    P, T, S, F = densify(lines, near=cKDTree(np.stack([px[::10], pz[::10]], 1)))
+    States per node: the nearest point of up to MM_K distinct lines within MM_R, plus 'unmatched'.
+    Emission: Gaussian in the GPS-to-line distance plus a heading term. Transition: along the same
+    line the projected progress must match the 2 m node step in the direction of travel (no
+    back-steps, no skipping ahead); switching lines costs a constant plus the gap between the two
+    points (junctions are free-ish, jumping to a parallel line is not); entering or leaving
+    'unmatched' costs a constant. Returns matched positions, line index, along-line u and the
+    direction of travel along the line (+1 / -1) per node."""
+    P, T, S, U = densify(lines, near=cKDTree(np.stack([px[::10], pz[::10]], 1)))
     tree = cKDTree(P)
     n = len(px)
     tx = np.gradient(gaussian_filter1d(px, 3)); tz = np.gradient(gaussian_filter1d(pz, 3))
     tn = np.hypot(tx, tz) + 1e-9; tx /= tn; tz /= tn
-    cands = []
+    K = MM_K + 1
+    sig = MM_SIGMA_OPEN + (MM_SIGMA_CANOPY - MM_SIGMA_OPEN) * (np.zeros(n) if canopy is None else np.clip(canopy, 0, 1))
+    cj = np.full((n, K), -1, np.int64); cs = np.full((n, K), -1, np.int64); ce = np.full((n, K), 1e9)
+    cdir = np.ones((n, K))
+    nbrs = tree.query_ball_point(np.stack([px, pz], 1), MM_R)
     for i in range(n):
-        idx = tree.query_ball_point([px[i], pz[i]], SNAP_R)
-        best = {}
-        for j in idx:
-            d = math.hypot(P[j, 0] - px[i], P[j, 1] - pz[i])
-            cosang = abs(T[j, 0] * tx[i] + T[j, 1] * tz[i])
-            ang = math.degrees(math.acos(min(1, cosang)))
-            if ang > 50:
-                continue
-            c = d + ang / 8.0
-            s = S[j]
-            if s not in best or c < best[s][0]:
-                best[s] = (c, j)
-        lst = sorted(best.items(), key=lambda kv: kv[1][0])[:6]
-        cands.append([(s, j, c) for s, (c, j) in lst] + [(-1, -1, 8.5)])
+        idx = np.asarray(nbrs[i], np.int64)
+        cj[i, -1] = -1; ce[i, -1] = MM_UNMATCHED; cs[i, -1] = -1
+        if not len(idx):
+            continue
+        d = np.hypot(P[idx, 0] - px[i], P[idx, 1] - pz[i])
+        dot = T[idx, 0] * tx[i] + T[idx, 1] * tz[i]
+        ang = np.degrees(np.arccos(np.clip(np.abs(dot), 0, 1)))
+        # Gaussian core, linear tail beyond 2 sigma (robust to canopy wander)
+        sg = sig[i]
+        c = np.where(d < 2 * sg, 0.5 * (d / sg) ** 2, 2.0 + (d - 2 * sg) / sg) + (ang / 35.0) ** 2
+        c[ang > 75] = 1e9
+        order = np.lexsort((c, S[idx]))
+        sv = S[idx][order]; first = np.ones(len(order), bool); first[1:] = sv[1:] != sv[:-1]
+        best = order[first]
+        best = best[np.argsort(c[best])][:MM_K]
+        best = best[c[best] < 1e8]
+        m = len(best)
+        cj[i, :m] = idx[best]; cs[i, :m] = S[idx[best]]; ce[i, :m] = c[best]; cdir[i, :m] = np.sign(dot[best]) + (dot[best] == 0)
     # viterbi
-    cost = np.array([c for _, _, c in cands[0]]); back = []
+    cost = ce[0].copy(); back = np.zeros((n, K), np.int64)
     for i in range(1, n):
-        prev = cands[i - 1]; cur = cands[i]
-        newc = np.zeros(len(cur)); bp = np.zeros(len(cur), int)
-        for a, (s, j, c) in enumerate(cur):
-            best = 1e18; bi = 0
-            for b, (ps, pj, _) in enumerate(prev):
-                tr = 0.0 if ps == s else (3.0 if (ps == -1 or s == -1) else 4.0)
-                if ps == s and s != -1:
-                    jump = math.hypot(P[j, 0] - P[pj, 0], P[j, 1] - P[pj, 1])
-                    tr += max(0, jump - 3.5 * DS)
-                v = cost[b] + tr
-                if v < best:
-                    best = v; bi = b
-            newc[a] = best + c; bp[a] = bi
-        cost = newc; back.append(bp)
-    k = int(np.argmin(cost)); path = [k]
-    for bp in reversed(back):
-        k = int(bp[k]); path.append(k)
-    path.reverse()
-    mx, mz = px.copy(), pz.copy(); seg = np.full(n, -1); frac = np.zeros(n)
-    for i, a in enumerate(path):
-        s, j, _ = cands[i][a]
+        ps, pj = cs[i - 1], cj[i - 1]
+        s, j = cs[i], cj[i]
+        same = (ps[None, :] == s[:, None]) & (s[:, None] >= 0)
+        un_a = ps[None, :] < 0; un_b = s[:, None] < 0
+        gap = np.hypot(P[j, 0][:, None] - P[pj, 0][None, :], P[j, 1][:, None] - P[pj, 1][None, :])
+        prog = (U[j][:, None] - U[pj][None, :]) * cdir[i][:, None]
+        tr_same = np.maximum(0, np.abs(prog - DS) - 1.5) * 0.7
+        tr_switch = 2.0 + 0.5 * np.maximum(0, gap - 2.0) + 0.05 * np.maximum(0, gap - 2.0) ** 2
+        tr = np.where(same, tr_same, tr_switch)
+        # entering / leaving 'unmatched': a constant plus the jump between the matched point and the GPS
+        # (otherwise a single unmatched node would make any jump between lines cheap)
+        jb = np.hypot(P[pj, 0] - px[i], P[pj, 1] - pz[i])[None, :]          # matched -> unmatched
+        ja = np.hypot(P[j, 0] - px[i - 1], P[j, 1] - pz[i - 1])[:, None]    # unmatched -> matched
+        tr = np.where(un_a & un_b, 0.0, np.where(un_b & ~un_a, 3.0 + 0.3 * np.maximum(0, jb - 4.0),
+                      np.where(un_a & ~un_b, 3.0 + 0.3 * np.maximum(0, ja - 4.0), tr)))
+        tot = cost[None, :] + tr
+        bi = np.argmin(tot, 1)
+        back[i] = bi
+        cost = tot[np.arange(K), bi] + ce[i]
+    k = int(np.argmin(cost)); path = np.zeros(n, np.int64); path[-1] = k
+    for i in range(n - 1, 0, -1):
+        k = int(back[i, k]); path[i - 1] = k
+    jj = cj[np.arange(n), path]; seg = cs[np.arange(n), path]; dirn = cdir[np.arange(n), path]
+    mx, mz = px.copy(), pz.copy(); u = np.zeros(n)
+    ok = seg >= 0
+    mx[ok], mz[ok] = P[jj[ok]].T; u[ok] = U[jj[ok]]
+    return mx, mz, seg, u, dirn
+
+
+MISDRAWN_OPEN = 0.35    # canopy fraction below which GPS is trusted over a mapped line
+MISDRAWN_OFFSET = 7.0   # m: sustained GPS-to-line offset that means the mapped line is drawn off the trail
+MISDRAWN_LEN = 60.0     # m: ... sustained over at least this distance
+SHORT_RATIO = 0.6       # matched line length / distance travelled over 100 m below which the map lacks switchbacks
+
+
+def reject_misdrawn(px, pz, mx, mz, seg, canopy):
+    """On open ground the watch is good to 2-4 m. Where the matched line stays > MISDRAWN_OFFSET m
+    from the GPS for > MISDRAWN_LEN m there, the map line is misdrawn (or the runner left it): drop the
+    match so the GPS shape is used (shifted to meet the matched line at both ends)."""
+    off = np.hypot(px - mx, pz - mz)
+    w = int(MISDRAWN_LEN / DS) | 1
+    med = median_filter(np.where(seg >= 0, off, 0.0), size=w, mode="nearest")
+    openg = median_filter(canopy, size=w, mode="nearest") < MISDRAWN_OPEN
+    bad = (seg >= 0) & openg & (med > MISDRAWN_OFFSET)
+    # grow to the full run of large offset so the transition starts where the line departs
+    from scipy.ndimage import binary_dilation
+    bad = binary_dilation(bad, iterations=w // 2) & (off > 3.0) & (seg >= 0)
+    seg = seg.copy(); seg[bad] = -1
+    if bad.any():
+        log(f"misdrawn map lines: {int(bad.sum())} nodes unmatched")
+    return seg
+
+
+def _pava(y):
+    """Isotonic (non-decreasing) least-squares fit, pool-adjacent-violators."""
+    vals, wts, cnt = [], [], []
+    for v in y:
+        vals.append(float(v)); wts.append(1.0); cnt.append(1)
+        while len(vals) > 1 and vals[-2] > vals[-1]:
+            w = wts[-2] + wts[-1]; v2 = (vals[-2] * wts[-2] + vals[-1] * wts[-1]) / w
+            c2 = cnt[-2] + cnt[-1]
+            vals[-2:] = [v2]; wts[-2:] = [w]; cnt[-2:] = [c2]
+    return np.repeat(vals, cnt)
+
+
+def runs_of(a):
+    """(start, end_inclusive, value) for runs of equal values."""
+    out = []; i = 0; n = len(a)
+    while i < n:
+        j = i
+        while j + 1 < n and a[j + 1] == a[i]:
+            j += 1
+        out.append((i, j, a[i])); i = j + 1
+    return out
+
+
+def regularise_match(px, pz, mx, mz, seg, u, dirn, lines, gap_sigma=2.0):
+    """Turn the Viterbi state sequence into a clean line:
+    * within each run on one line, the along-line position is made monotone in the direction of
+      travel (isotonic fit) and lightly smoothed, then re-projected onto the line, so the line
+      never folds back on itself (projection reversals on tight bends) and nodes are evenly spread;
+    * unmatched runs keep the shape of the (more strongly smoothed) GPS but are shifted by an offset
+      that blends linearly from the matched line at one end to the matched line at the other, so
+      there is no lateral jump where matching drops out."""
+    n = len(px); fx = mx.copy(); fz = mz.copy()
+    for i0, i1, s in runs_of(seg):
+        if s < 0:
+            continue
+        L = lines[s]
+        # split the run where the direction of travel along the line reverses (out-and-back on one
+        # line): the per-node direction from the heading, majority-filtered over 30 m
+        dv = median_filter(dirn[i0:i1 + 1], size=min(15, 2 * ((i1 - i0) // 2) + 1), mode="nearest") if i1 > i0 else dirn[i0:i1 + 1]
+        for a0, a1, sgn in runs_of(dv):
+            a0 += i0; a1 += i0
+            uu = u[a0:a1 + 1].copy()
+            if a1 > a0:
+                sg = 1.0 if uu[-1] >= uu[0] else -1.0
+                uu = _pava(uu * sg)
+                if a1 - a0 >= 4:
+                    uu = gaussian_filter1d(uu, 1.0, mode="nearest")
+                uu *= sg
+            fx[a0:a1 + 1] = np.interp(uu, L["cum"], L["x"]); fz[a0:a1 + 1] = np.interp(uu, L["cum"], L["z"])
+    sx = gaussian_filter1d(px, gap_sigma, mode="nearest"); sz = gaussian_filter1d(pz, gap_sigma, mode="nearest")
+    for i0, i1, s in runs_of(seg):
         if s >= 0:
-            mx[i], mz[i] = P[j]; seg[i] = s; frac[i] = F[j]
-    return mx, mz, seg, frac
+            continue
+        a, b = i0 - 1, i1 + 1
+        da = (fx[a] - sx[a], fz[a] - sz[a]) if a >= 0 else (0.0, 0.0)   # course ends: decay to the raw GPS
+        db = (fx[b] - sx[b], fz[b] - sz[b]) if b < n else (0.0, 0.0)
+        t = (np.arange(i0, i1 + 1) - a) / max(1, b - a)
+        fx[i0:i1 + 1] = sx[i0:i1 + 1] + da[0] * (1 - t) + db[0] * t
+        fz[i0:i1 + 1] = sz[i0:i1 + 1] + da[1] * (1 - t) + db[1] * t
+    return fx, fz
 
 
 def sample_dem_along(x, z, pad=30.0, chunk=400):
@@ -175,13 +306,35 @@ def build_course():
     bbox = (lon.min() - 0.01, lat.min() - 0.01, lon.max() + 0.01, lat.max() + 0.01)
     lines = candidate_lines(bbox)
     log(f"map-matching {len(d)} nodes against {len(lines)} lines")
-    mx, mz, seg, frac = map_match(px, pz, lines)
+    canopy = canopy_along(px, pz)
+    mx, mz, seg, u, dirn = map_match(px, pz, lines, canopy)
     matched = seg >= 0
     log(f"matched {matched.mean()*100:.1f}% of nodes")
-    # blend: matched nodes take line position; smooth lightly to remove junction kinks
-    fx = gaussian_filter1d(mx, 1.0, mode="nearest"); fz = gaussian_filter1d(mz, 1.0, mode="nearest")
+    seg = reject_misdrawn(px, pz, mx, mz, seg, canopy)
+    frac = np.array([u[i] / lines[s]["cum"][-1] if s >= 0 else 0.0 for i, s in enumerate(seg)])
+    fx, fz = regularise_match(px, pz, mx, mz, seg, u, dirn, lines)
+    # map line much shorter than the distance the watch measured along it (switchbacks that the map
+    # simplifies away): use the GPS shape there
+    w2 = int(100 / DS)
+    box = lambda v: np.convolve(v, np.ones(w2) / w2, mode="same")
+    ratio = box(np.concatenate([[DS], np.hypot(np.diff(fx), np.diff(fz))])) / DS
+    rawr = box(np.concatenate([[DS], np.hypot(np.diff(px), np.diff(pz))])) / DS
+    short = (seg >= 0) & (ratio < SHORT_RATIO) & (rawr > 0.75)
+    if short.any():
+        from scipy.ndimage import binary_dilation
+        short = binary_dilation(short, iterations=w2 // 2) & (seg >= 0)
+        log(f"map line too short for the distance run (missing switchbacks): {int(short.sum())} nodes unmatched")
+        seg = seg.copy(); seg[short] = -1
+    # matched islands shorter than 20 m between unmatched stretches carry no information: drop them
+    for i0, i1, sv in runs_of(seg >= 0):
+        if sv and i0 > 0 and i1 < len(seg) - 1 and (i1 - i0 + 1) * DS < 20:
+            seg[i0:i1 + 1] = -1
+    fx, fz = regularise_match(px, pz, mx, mz, seg, u, dirn, lines)
+    # smooth lightly to remove junction kinks
+    fx = gaussian_filter1d(fx, 1.0, mode="nearest"); fz = gaussian_filter1d(fz, 1.0, mode="nearest")
     # 3) manual position overrides (e.g. GPS wander) from overrides.py
     fx, fz = overrides.apply_position_overrides(d, fx, fz)
+    fx, fz = overrides.apply_approved_lines(d, fx, fz)
     # 4) per-node attributes
     surf = np.array([lines[s]["surf"] if s >= 0 else "s" for s in seg])
     names = [lines[s]["name"] if s >= 0 else None for s in seg]
@@ -190,6 +343,7 @@ def build_course():
     # 5) heights from bare-earth DEM
     log("sampling DEM along track")
     y = sample_dem_along(fx, fz)
+    y_dem = y.copy()
     y = median_filter(y, size=5, mode="nearest")
     y = gaussian_filter1d(y, 1.5, mode="nearest")
     spans = overrides.elevation_spans(d, on_bridge, in_tunnel, surf)
@@ -224,6 +378,13 @@ def build_course():
         stream_scale=dict(dist=0.1, hr=1, cad=1, vel=0.01, grade=0.1, moving=1),
     )
     write_json(OUT / "course.json", out)
+    # diagnostics for tools/qa_track.py (git-ignored, never shipped)
+    DEBUG.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(DEBUG, d=d, px=px, pz=pz, mx=mx, mz=mz, fx=fx, fz=fz, seg=seg, frac=frac,
+                        y_dem=y_dem, y=y, canopy=canopy, surf=surf, on_bridge=on_bridge, in_tunnel=in_tunnel,
+                        seg_cls=np.array([lines[s]["cls"] if s >= 0 else "" for s in seg]),
+                        seg_name=np.array([lines[s]["name"] or "" if s >= 0 else "" for s in seg]),
+                        seg_id=np.array([lines[s]["id"] if s >= 0 else "" for s in seg]))
     log(f"course.json: {len(d)} nodes, {len(spans)} elevation spans, matched {matched.mean()*100:.1f}%")
     return dict(d=d, x=fx, z=fz, y=y, surf=surf, raw=(px, pz))
 

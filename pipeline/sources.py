@@ -144,7 +144,10 @@ def dem_grid(x0, z0, x1, z1, nx, nz, use_lidar=True, return_mask=False):
             from scipy.ndimage import distance_transform_edt
             res = (x1 - x0) / nx
             # only feather against 10 m *land*; lidar voids over water need no blending
-            d = distance_transform_edt(ok | (np.nan_to_num(h, nan=0) < 1.5)) * res
+            far = ok | (np.nan_to_num(h, nan=0) < 1.5)
+            # NB distance_transform_edt of an array with no zeros measures from a virtual zero just
+            # outside the top-left corner: a fully covered grid must get weight 1 everywhere
+            d = distance_transform_edt(far) * res if (~far).any() else np.full(h.shape, 1e9)
             w = np.clip(d / 60.0, 0, 1)
             base = np.where(np.isnan(h), lid, h)
             h = np.where(ok, base * (1 - w) + np.nan_to_num(lid) * w, h)

@@ -7,7 +7,20 @@ Each span: {d0, d1, mode, note}, distances in metres along the course.
   mode 'linear'  : straight-line height between DEM heights just outside the span
   mode 'deck'    : like linear but kept >= DEM + clearance (bridges over gullies)
 """
+import json
+from pathlib import Path
 import numpy as np
+
+# Approved geometry: km 0-10.4 was checked by hand against aerial imagery. The course line there is
+# kept exactly as signed off (approved/seg01_line.json) so matcher changes elsewhere cannot move it;
+# it blends into the automatic line over APPROVED_BLEND m at its end. Corrections of real errors
+# inside it are listed in APPROVED_CORRECTIONS (the automatic line is used there, blended over 10 m).
+APPROVED_LINES = [Path(__file__).parent / "approved" / "seg01_line.json"]
+APPROVED_BLEND = 60.0
+APPROVED_CORRECTIONS = [
+    {"d0": 9786, "d1": 9830, "note": "km 9.79-9.83 Bunker Rd by Rodeo Lagoon: the signed-off line made a 9 m loop onto a "
+                                     "side-path junction (projection reversal); the corrected line stays on the road shoulder"},
+]
 
 MANUAL_ELEVATION_SPANS = [
     # {"d0": 10350, "d1": 10420, "mode": "linear", "note": "example"},
@@ -74,3 +87,20 @@ def apply_surface_overrides(d, surf):
         m = (d >= s["d0"]) & (d <= s["d1"])
         surf[m] = s["surf"]
     return surf
+
+
+def apply_approved_lines(d, x, z):
+    x = x.copy(); z = z.copy()
+    for p in APPROVED_LINES:
+        a = json.loads(Path(p).read_text())
+        ax = np.cumsum(np.asarray(a["x"], np.int64)) / 10.0; az = np.cumsum(np.asarray(a["z"], np.int64)) / 10.0
+        ad = a["d0"] + np.arange(len(ax)) * a["ds"]
+        i0 = int(np.searchsorted(d, ad[0])); i1 = int(np.searchsorted(d, ad[-1], side="right"))
+        dd = d[i0:i1]
+        w = np.ones(len(dd))   # weight of the approved line
+        w = np.minimum(w, np.clip((ad[-1] - dd) / APPROVED_BLEND, 0, 1))
+        for c in APPROVED_CORRECTIONS:
+            w = np.minimum(w, np.clip(np.maximum(c["d0"] - dd, dd - c["d1"]) / 10.0, 0, 1))
+        x[i0:i1] = np.interp(dd, ad, ax) * w + x[i0:i1] * (1 - w)
+        z[i0:i1] = np.interp(dd, ad, az) * w + z[i0:i1] * (1 - w)
+    return x, z

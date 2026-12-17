@@ -38,7 +38,8 @@ def blocks_near(X, Z, size, radius):
 
 def course_stamp():
     h = hashlib.sha256()
-    for p in [RAW / "strava_streams.json", Path(__file__).parent / "track.py", Path(__file__).parent / "overrides.py"]:
+    here = Path(__file__).parent
+    for p in [RAW / "strava_streams.json", here / "track.py", here / "overrides.py", *sorted((here / "approved").glob("*.json"))]:
         h.update(p.read_bytes())
     return h.hexdigest()[:16]
 
