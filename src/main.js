@@ -24,9 +24,9 @@ const DATA = 'data';
 // horizon maps, procedural ground detail to 60 m, 60 % render scale. medium: 2048 shadow map over 140 m, 4x MSAA.
 // high: 4096 over 180 m, finer horizon maps, full resolution. (Terrain block counts and LOD ranges: terrain.js.)
 const QUALITY = {
-  low: { shadowMap: 0, shadowR: 45, msaa: 0, bloomLevels: 3, detailR: 60 },
-  medium: { shadowMap: 2048, shadowR: 70, msaa: 4, bloomLevels: 5, detailR: 140 },
-  high: { shadowMap: 4096, shadowR: 90, msaa: 4, bloomLevels: 5, detailR: 140 },
+  low: { shadowMap: 0, shadowR: 45, msaa: 0, bloomLevels: 3, detailR: 60, veg: 0.55 },
+  medium: { shadowMap: 2048, shadowR: 70, msaa: 4, bloomLevels: 5, detailR: 140, veg: 1 },
+  high: { shadowMap: 4096, shadowR: 90, msaa: 4, bloomLevels: 5, detailR: 140, veg: 1.3 },
 };
 const SPEEDS = [1, 2, 5, 10, 20, 30, 60, 120, 240, 480];
 const store = {

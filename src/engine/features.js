@@ -6,10 +6,13 @@
 // by a per-plant rank; the LOD partition is recomputed whenever the camera pose, snapped to an 8 m
 // grid and 1/16 turn of heading, changes. It is therefore a pure function of the camera pose.
 //   * a horizontal view cone (with margins) culls cells beyond 40 m
-//   * the nearest NEAR_BUDGET trees get the detailed model, the next MID_BUDGET the mid model
-//   * beyond that, trees are thinned with keep-probability p ~ (rMid/d)^2 scaled to FAR_BUDGET;
-//     thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover; forest-edge and
-//     ridge trees rank first so silhouettes and edges stay intact
+//   * the nearest trees get the detailed model and the next ring the mid model; each ring ends
+//     where its triangle budget (TRI_NEAR, TRI_MID; the models differ a lot between species) or
+//     its instance budget (NEAR_BUDGET, MID_BUDGET) is reached, whichever comes first
+//   * beyond that, trees are thinned with keep-probability p ~ (rMid/d)^2, scaled so that about
+//     FAR_KEEP stay; thinned interior crowns are widened by 1/sqrt(p) to keep canopy cover;
+//     forest-edge and ridge trees rank first (EDGE_RANK) so silhouettes and edges stay intact
+// The budgets are multiplied by the quality setting's `veg` factor (main.js QUALITY).
 // Foliage over the trail corridor is lifted in the vertex shader (trail records from the
 // pipeline), so no crown geometry is below 6 m within 3.5 m of the course centreline.
 import * as THREE from 'three';
@@ -23,7 +26,9 @@ const inPost = (x, z) => { const [la, lo] = worldToLL(x, z); return POSTS.some(b
 
 const TREE_SP = 'rdbmoawecp', SHRUB_SP = 'sxnfu', CEAN = SHRUB_SP.indexOf('n');
 const NEAR_MAX_R = 55;                                              // detailed crowns only within this distance
-const NEAR_BUDGET = 320, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instances in the view cone
+const NEAR_BUDGET = 320, MID_BUDGET = 2200, FAR_BUDGET = 9000;      // tree instance capacity per species and level
+const TRI_NEAR = 200e3, TRI_MID = 200e3, FAR_KEEP = 9500;           // tree budgets in the view cone at medium quality: triangles (detailed, mid), instances (far)
+const EDGE_RANK = 0.3;                                              // forest-edge and ridge trees: rank scaled by this (kept 1 / 0.3 times as often)
 const SNEAR_BUDGET = 400, SMID_BUDGET = 2200;                       // shrub / understory instances
 const CELL = 32, NC = 64;                                           // 2048 m block / 32 m cells
 const FAR_R = 3200, SHRUB_FAR = 150;
@@ -98,6 +103,7 @@ export class Features {
     this.sm = [...SHRUB_SP].map(k => [mk(SG.hi[k], SNEAR_BUDGET, true, k === 'f' ? this.fernMat : this.mat), mk(SG.mid[k], SMID_BUDGET, false, k === 'f' ? this.fernMat : this.mat)]);
     this.tris = { tree: [...TREE_SP].map(k => [TG.hi[k], TG.mid[k], TG.far[k]].map(g => g.attributes.position.count / 3)), shrub: [...SHRUB_SP].map(k => [SG.hi[k], SG.mid[k]].map(g => g.attributes.position.count / 3)) };
     this.hist = new Float32Array(Math.ceil(FAR_R / 4) + 2);
+    this.hists = [0, 1, 2, 3].map(() => new Float32Array(this.hist.length)); // detailed triangles, mid triangles, plain far trees, edge far trees
     this.last = { near: 0, mid: 0, far: 0, snear: 0, smid: 0, rNear: 0, rMid: 0, k: 1 };
   }
   settled() {
@@ -188,7 +194,7 @@ export class Features {
         // blue blossom ceanothus: 1-2.5 m tall, clumps up to ~4 m across (model extent 1.3 w)
         if (!isTree && o.sp[i] === CEAN) { o.h[i] = Math.min(o.h[i], 2.4); o.r[i] = Math.min(o.r[i], 1.5, o.h[i] * 1.1); }
         const hh = hash(A[q] * 0.37, A[q + 1] * 0.61), h2 = hash(A[q] * 1.7 + 3.1, A[q + 1] * 0.9);
-        o.rank[i] = hh * ((o.fl[i] & (F_EDGE | F_RIDGE)) ? 0.3 : 1);
+        o.rank[i] = hh * ((o.fl[i] & (F_EDGE | F_RIDGE)) ? EDGE_RANK : 1);
         o.yaw[i] = h2 * 6.2832;
         const br = 0.86 + 0.28 * hash(A[q] * 0.13, A[q + 1] * 0.29), hu = (hash(A[q] * 0.71, A[q + 1] * 0.43) - 0.5) * 0.12;
         o.tint[i * 3] = br * (1 + hu); o.tint[i * 3 + 1] = br; o.tint[i * 3 + 2] = br * (1 - hu);
@@ -200,6 +206,17 @@ export class Features {
       o.ord = Uint32Array.from(ord); o.start = new Uint32Array(NC * NC + 1);
       for (let i = 0; i < n; i++) o.start[cell[i] + 1]++;
       for (let c = 0; c < NC * NC; c++) o.start[c + 1] += o.start[c];
+      if (isTree) {
+        // per cell, for the LOD budgets: triangles of the detailed and mid models (understory trees apart: they
+        // are dropped beyond 160 m) and the number of plain and of edge / ridge trees that can be drawn far
+        const cs = o.cells = { hi: new Float32Array(NC * NC), mid: new Float32Array(NC * NC), midSub: new Float32Array(NC * NC), plain: new Uint16Array(NC * NC), edge: new Uint16Array(NC * NC) };
+        const tt = this.tris.tree;
+        for (let i = 0; i < n; i++) {
+          const c = cell[i], sub = o.fl[i] & F_SUB;
+          cs.hi[c] += tt[o.sp[i]][0]; cs[sub ? 'midSub' : 'mid'][c] += tt[o.sp[i]][1];
+          if (!sub) cs[(o.fl[i] & (F_EDGE | F_RIDGE)) ? 'edge' : 'plain'][c]++;
+        }
+      }
       return o;
     };
     t.v = unpack(T, nt, true); s.v = unpack(S, ns, false);
@@ -257,6 +274,8 @@ export class Features {
     // ---- pass 1: candidate cells, histograms of plant counts by distance
     const cells = [];
     const hist = this.hist; hist.fill(0); const shist = new Float32Array(SHRUB_FAR / 2 + 2);
+    const [hHi, hMid, hPlain, hEdge] = this.hists; for (const h of this.hists) h.fill(0);
+    const Q = this.app.qc?.veg ?? 1;
     for (const e of blocks) {
       const v = e.veg;
       for (let c = 0; c < NC * NC; c++) {
@@ -270,21 +289,30 @@ export class Features {
           if (ang > half + Math.atan(23 / d)) continue;
         }
         cells.push(v, c, d);
-        hist[Math.min(hist.length - 1, Math.floor(d / 4))] += nt;
+        const hb = Math.min(hist.length - 1, Math.floor(d / 4)), cs = v.trees.cells;
+        hist[hb] += nt;
+        if (nt) { hHi[hb] += cs.hi[c]; hMid[hb] += cs.mid[c] + (d < 160 ? cs.midSub[c] : 0); hPlain[hb] += cs.plain[c]; hEdge[hb] += cs.edge[c]; }
         if (d < SHRUB_FAR + 23) shist[Math.min(shist.length - 1, Math.floor(d / 2))] += ns;
       }
     }
-    let acc = 0, rNear = 150, rMid = 900;
-    for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > NEAR_BUDGET * 0.9) { rNear = Math.max(25, Math.min(150, b * 4)); break; } }
+    let acc = 0, tri = 0, rNear = 150, rMid = 900;
+    for (let b = 0; b < hist.length; b++) { acc += hist[b]; tri += hHi[b]; if (acc > NEAR_BUDGET * 0.9 || tri > TRI_NEAR * Q) { rNear = Math.max(25, Math.min(150, b * 4)); break; } }
     rNear = Math.min(rNear, NEAR_MAX_R);
-    acc = 0;
-    for (let b = 0; b < hist.length; b++) { acc += hist[b]; if (acc > (NEAR_BUDGET + MID_BUDGET) * 0.9) { rMid = Math.max(rNear + 30, Math.min(900, b * 4)); break; } }
-    let E = 0; for (let b = Math.floor(rMid / 4); b < hist.length; b++) { const d = (b + 0.5) * 4; E += hist[b] * Math.min(1, (rMid / d) ** 2); }
-    const kf = Math.min(1, FAR_BUDGET * 0.9 / Math.max(1, E));
+    acc = 0; tri = 0;
+    for (let b = 0; b < hist.length; b++) {
+      acc += hist[b]; if (b * 4 >= rNear) tri += hMid[b];
+      if (acc > (NEAR_BUDGET + MID_BUDGET) * 0.9 || tri > TRI_MID * Q) { rMid = Math.max(rNear + 30, Math.min(900, b * 4)); break; }
+    }
+    // far ring: the number kept for a thinning factor k (plain trees with probability k f, edge and ridge trees
+    // k f / EDGE_RANK, f = (rMid / d)^2); k by bisection so that about FAR_KEEP stay
+    const b0 = Math.floor(rMid / 4), fb = (b) => Math.min(1, (rMid / ((b + 0.5) * 4)) ** 2);
+    const kept = (k) => { let E = 0; for (let b = b0; b < hist.length; b++) { const p = k * fb(b); E += hPlain[b] * p + hEdge[b] * Math.min(1, p / EDGE_RANK); } return E; };
+    let kf = 1;
+    if (kept(1) > FAR_KEEP * Q) { let lo = 0, hi = 1; for (let i = 0; i < 14; i++) { kf = (lo + hi) / 2; if (kept(kf) > FAR_KEEP * Q) hi = kf; else lo = kf; } kf = lo; }
     let sNear = 45, sMid = SHRUB_FAR; acc = 0;
-    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > SNEAR_BUDGET * 0.9) { sNear = Math.max(12, Math.min(45, b * 2)); break; } }
+    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > SNEAR_BUDGET * 0.9 * Q) { sNear = Math.max(12, Math.min(45, b * 2)); break; } }
     acc = 0;
-    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; } }
+    for (let b = 0; b < shist.length; b++) { acc += shist[b]; if (acc > (SNEAR_BUDGET + SMID_BUDGET) * 0.9 * Q) { sMid = Math.max(sNear + 10, Math.min(SHRUB_FAR, b * 2)); break; } }
     // ---- pass 2: fill instance buffers
     // per mesh: shadow casters fill from the front, the rest from the back; compacted afterwards
     const tc = this.tm.map(() => [0, 0, 0]), sc = this.sm.map(() => [0, 0]), tb = this.tm.map(() => [0, 0, 0]), sb = this.sm.map(() => [0, 0]);
