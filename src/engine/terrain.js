@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { SKY_GLSL } from './sky.js';
 import { loadBlock } from './decode.js';
+import { SunShadow, SUNSHADOW_GLSL } from './sunshadow.js';
 
 const PATCH = 32;              // quads per patch side
 const ROOT = 262144;           // root node size (m), centred on the world origin
@@ -133,6 +134,7 @@ uniform float uTime;
 uniform float uDetail;
 ${'${TERRAIN}'}
 ${SKY_GLSL}
+${SUNSHADOW_GLSL}
 #include <logdepthbuf_pars_fragment>
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 float vnoise(vec2 p) { vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
@@ -213,8 +215,9 @@ void main() {
   }
   alb = clamp(alb, 0.0, 0.9);
   // ---- lighting (pre-exposed illuminance, lux)
-  vec3 E = uSunE * max(dot(n, uSunDirW), 0.0);
-  E += uSkyE * (0.55 + 0.45 * n.y);
+  float sunVis = baTerrainSun(vWorld, 0.0) * baCastShadow(vWorld, n);
+  vec3 E = uSunE * max(dot(n, uSunDirW), 0.0) * sunVis;
+  E += uSkyE * (0.55 + 0.45 * n.y) * baSkyVis(p);
   // headlamp
   vec3 hl = uHeadPos - vWorld; float hd = length(hl); hl /= hd;
   float cosA = dot(-hl, uHeadDir);
@@ -307,6 +310,8 @@ export class Terrain {
       ...sky.uniforms,
     };
     const defines = { NEAR_MAX: this.NEAR_MAX, MID_MAX: this.MID_MAX };
+    this.sunShadow = new SunShadow(renderer, this.uniforms, defines, q);
+    Object.assign(this.uniforms, this.sunShadow.uniforms);
     const tg = TERRAIN_GLSL;
     this.material = new THREE.ShaderMaterial({
       uniforms: this.uniforms, defines,

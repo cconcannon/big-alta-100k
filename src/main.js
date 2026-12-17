@@ -7,6 +7,7 @@ import { PostFX } from './engine/postfx.js';
 import { Runner } from './engine/runner.js';
 import { CameraRig } from './engine/camera.js';
 import { lighting, HEADLAMP_CD } from './engine/lighting.js';
+import { SunShadow, patchBuiltinMaterials } from './engine/sunshadow.js';
 import { worldToLL, gridBearing } from './engine/geo.js';
 import { twilightPhase, gridConvergence } from './astro.js';
 import { Water } from './shared/water.js';
@@ -50,7 +51,7 @@ class App {
     const r = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!q.get('test') });
     r.toneMapping = THREE.NoToneMapping;
     r.outputColorSpace = THREE.LinearSRGBColorSpace; // post pass encodes sRGB itself
-    r.shadowMap.enabled = false;
+    r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; // sun cast shadows (near field)
     this.renderer = r;
     this.post = new PostFX(r, this.state.quality === 'low' ? 0 : 4);
     this.scene = new THREE.Scene();
@@ -63,6 +64,11 @@ class App {
     this.scene.add(this.water.group);
     // object lighting (three.js lights; intensities are pre-exposed each frame)
     this.sun = new THREE.DirectionalLight(0xffffff, 0); this.scene.add(this.sun, this.sun.target);
+    { const N = { low: 1024, medium: 2048, high: 4096 }[this.state.quality], R = { low: 45, medium: 70, high: 90 }[this.state.quality];
+      const sh = this.sun.shadow; sh.mapSize.set(N, N); Object.assign(sh.camera, { left: -R, right: R, top: R, bottom: -R, near: 1, far: 1400 });
+      sh.camera.updateProjectionMatrix(); sh.bias = -0.0002; sh.normalBias = 0.04; sh.radius = 1.5; this.shadowR = R; }
+    patchBuiltinMaterials(this.terrain.uniforms);
+    this.terrain.uniforms.uSunShadowMat.value = this.sun.shadow.matrix;
     this.hemi = new THREE.HemisphereLight(0x8899aa, 0x223322, 0); this.scene.add(this.hemi);
     this.runner = new Runner();
     this.scene.add(this.runner.root);
@@ -161,7 +167,7 @@ class App {
     let ry = p.y;
     if (!span && this.terrain.hasNearAt(p.x, p.z)) ry = this.terrain.heightAt(p.x, p.z);
     const sky = this.sky.update(t, lat, lon, Math.max(0, this.camera.position.y), st.light);
-    const L = lighting(sky, st.light);
+    const L = lighting(sky, st.light, this.lightEnv(t, d, sky));
     this.light = L;
     const E = L.exposure;
     const U = this.terrain.uniforms;
@@ -179,6 +185,7 @@ class App {
     const ae = Math.max(...L.ambient) || 1;
     this.hemi.color.setRGB(L.ambient[0] / ae, L.ambient[1] / ae, L.ambient[2] / ae); this.hemi.groundColor.setRGB(0.25 * L.ambient[0] / ae, 0.27 * L.ambient[1] / ae, 0.22 * L.ambient[2] / ae);
     this.hemi.intensity = ae * E;
+    this.updateShadows(sky, L, p);
     // runner
     const vel = c.stream('vel', t);
     // grade from the DEM-derived track profile (20 m baseline), not the GPS stream
@@ -218,6 +225,41 @@ class App {
     this.post.mFinal.uniforms.uDesat.value = st.light === 'day' ? 0 : 0.45 * Math.min(1, Math.max(0, (2 - sky.sunAlt) / 6));
     // info for HUD / API
     this.info = { t, d, p, lat, lon, sky, L, vel, grade, ry, gait: R.gait, span };
+  }
+
+  /** exposure inputs derived from t: terrain-horizon sunlight and canopy cover averaged along the course (no frame history) */
+  lightEnv(t, d, sky) {
+    const c = this.course, sd = sky.sunDir, up = sky.sunAlt > -1;
+    let sv = 0, cc = 0, n = 0;
+    for (const k of [-60, -30, 0, 30, 60]) {
+      const q = c.at(Math.min(c.total, Math.max(0, d + k)));
+      sv += up ? SunShadow.cpuSunVis(this.terrain, q.x, q.z, sd) : 0;
+      cc += this.features.canopyCover?.(q.x, q.z) ?? 0; n++;
+    }
+    return { sunVis: sv / n, canopy: cc / n };
+  }
+
+  /** sun cast-shadow frustum (texel-snapped around the runner, biased toward the view) + terrain horizon maps */
+  updateShadows(sky, L, p) {
+    const sd = sky.sunDir, on = sky.sunAlt > -1 && this.state.light === 'race' || this.state.light === 'day';
+    const U = this.terrain.uniforms;
+    if (this.sun.castShadow !== on) this.sun.castShadow = on;
+    const fwd = this.camera.getWorldDirection(this._v1 || (this._v1 = new THREE.Vector3())); fwd.y = 0; if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); fwd.normalize();
+    const R = this.shadowR;
+    const c = new THREE.Vector3(p.x + fwd.x * R * 0.45, this.info?.ry ?? p.y, p.z + fwd.z * R * 0.45);
+    const m = (this._m4 || (this._m4 = new THREE.Matrix4())).lookAt(new THREE.Vector3(sd[0], sd[1], sd[2]), new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+    const ax = new THREE.Vector3().setFromMatrixColumn(m, 0), ay = new THREE.Vector3().setFromMatrixColumn(m, 1);
+    const tex = 2 * R / this.sun.shadow.mapSize.x;
+    const cx = c.dot(ax), cy = c.dot(ay);
+    c.addScaledVector(ax, Math.round(cx / tex) * tex - cx).addScaledVector(ay, Math.round(cy / tex) * tex - cy);
+    this.sun.target.position.copy(c);
+    this.sun.position.set(c.x + sd[0] * 700, c.y + sd[1] * 700, c.z + sd[2] * 700);
+    this.sun.target.updateMatrixWorld(); this.sun.updateMatrixWorld();
+    U.tSunShadow.value = this.sun.shadow.map?.texture || null;
+    U.uSunShadowP.value.set(1 / this.sun.shadow.mapSize.x, on && U.tSunShadow.value ? 1 : 0, 0.0, 0);
+    // terrain horizon maps: on from 1 deg below the horizon; sky visibility fades in over -1 .. +1 deg
+    const hzOn = this.state.light === 'day' ? 1 : Math.min(1, Math.max(0, (sky.sunAlt + 1) / 2));
+    this.terrain.sunShadow.update({ x: p.x, z: p.z }, sd, hzOn, this.terrain.stats.loads);
   }
 
   renderOnce(target = null) {
@@ -273,5 +315,6 @@ window.BA = {
   getState: () => app.getState(), renderOnce: () => { app.renderOnce(); return app.getState(); },
   settle: async (ms = 60000) => { const t0 = performance.now(); while (!app.terrain.settled(app.focusPoints(app.state.t)) || !app.features.settled()) { app.updateScene(app.state.t); if (performance.now() - t0 > ms) return false; await new Promise(r => setTimeout(r, 50)); } app.features.sync(); return true; },
   exportVideo: (opts) => app.exporter.run(opts), app, decodeLights,
+  debug: { setSunTime: (t) => { app.sky.sunTimeOverride = t == null ? null : +t; app.dirty = true; } }, // [hook:A] dev only: sun/sky time decoupled from race time
 };
 app.boot().catch(err => { console.error(err); app.ui?.loading(1, 'Failed to start: ' + (err && err.message || err)); app._rej(err); });

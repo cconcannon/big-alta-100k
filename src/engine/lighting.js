@@ -5,7 +5,9 @@ export const HEADLAMP_CD = 650;          // centre intensity of the headlamp (cd
 export const NIGHT_FILL_LUX = 0.5;       // visibility aid: soft bluish fill (~2x full-moon light), documented in README
 export const HEADLAMP_ADAPT = 0.25;      // cd/m2 the eye adapts to while the headlamp pool is in view
 
-export function lighting(sky, mode) {
+// env (optional, all derived from t): sunVis = sunlit fraction of the terrain around the runner (terrain
+// horizon, averaged along the course), canopy = fraction of sky hidden by tree crowns (contract 2, averaged).
+export function lighting(sky, mode, env = {}) {
   const sunE = sky.sunE, skyE = sky.skyE;
   const sunUp = Math.max(0, sky.sunDir[1]);
   // night fill fades out through civil twilight
@@ -17,13 +19,23 @@ export function lighting(sky, mode) {
   const sunH = sunE[1] * sunUp;
   const des = mode === 'day' ? 0 : 0.7 * Math.min(1, Math.max(0, 1 - Math.log10(1 + (sunH + Y) / 20) / 2));
   ambient = ambient.map(v => v + (Y - v) * des);
-  const Eh = sunH + ambient[1];
+  // daylight weight (0 at night: the approved night / twilight adaptation is untouched below the horizon)
+  const dayF = Math.min(1, Math.max(0, (sky.sunAlt + 3) / 5));
+  const canopy = (env.canopy ?? 0) * dayF, sunVis = env.sunVis ?? 1;
+  // adaptation by day: the eye adapts to the whole scene, not to a horizontal card. Scene-average sun
+  // irradiance = 0.6 x horizontal ground + 0.4 x the mean over upward-facing facets ((1 + sin a) / 4), so a low
+  // sun lighting slopes and walls face-on does not blow out. Shade (terrain horizon at the runner) and
+  // canopy lower it: in a shaded valley or under trees the eye opens up, but only partly (lit ridges / gaps in view).
+  const sinA = Math.max(0, sky.sunDir[1]);
+  const sunAvg = sunE[1] * (0.6 * sinA + 0.1 * (1 + sinA)) * (0.4 + 0.6 * sunVis) * (1 - 0.75 * canopy);
+  const Eh = (mode === 'day' ? sunH : sunAvg) + ambient[1] * (1 - 0.5 * canopy);
   // adaptation luminance of a grey card, floored for mesopic night vision
   const Lscene = Eh * 0.18 / Math.PI;
   // perceptual key: dim scenes are shown darker than a mid-grey day scene
   const lg = Math.log10(Math.max(Lscene, 1e-4));
   const ks = Math.min(1, Math.max(0, (lg + 0.3) / 3.3));
-  const KEY = 0.2 * (0.25 + 0.75 * ks * ks * (3 - 2 * ks));
+  // forest interior is shown darker than open ground (adaptation is incomplete): key -25 % under full canopy
+  const KEY = 0.2 * (0.25 + 0.75 * ks * ks * (3 - 2 * ks)) * (1 - 0.25 * canopy);
   const headOn = mode !== 'day' && sky.sunAlt < -4;
   // dark-adapted exposure (no lamp) vs. lamp-adapted: the lamp pool sets adaptation at night
   const darkExp = KEY / Math.max(Lscene, 0.006);
@@ -32,5 +44,5 @@ export function lighting(sky, mode) {
   if (mode === 'day') exposure = 0.2 / Math.max(Lscene, 1);
   // sky/stars: partially dark-adapted (peripheral vision), so twilight and stars stay readable
   const skyExposure = mode === 'day' ? exposure : Math.sqrt(exposure * darkExp);
-  return { exposure, skyExposure, ambient, sunE, headOn, night, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
+  return { exposure, skyExposure, ambient, sunE, headOn, night, canopy, sunVis, dayF, lightsOn: mode === 'day' ? 0 : Math.min(1, Math.max(0, (-sky.sunAlt - 1) / 4)) };
 }

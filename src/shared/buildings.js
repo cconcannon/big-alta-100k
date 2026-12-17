@@ -79,6 +79,7 @@ export function buildBuildings(list, opts = {}) {
   const ng = g.toNonIndexed(); ng.computeVertexNormals(); ng.computeBoundingSphere();
   g.dispose();
   const m = new THREE.Mesh(ng, opts.material || new THREE.MeshLambertMaterial({ vertexColors: true }));
+  m.castShadow = true; m.receiveShadow = true; // sun shadows (near field)
   if (!wpos.length) return m;
   const grp = new THREE.Group(); grp.add(m);
   const wg = new THREE.BufferGeometry();
