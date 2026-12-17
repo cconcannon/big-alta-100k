@@ -318,7 +318,8 @@ void main() {
     litter = mix(litter, vec3(0.05, 0.085, 0.03), smoothstep(0.6, 0.75, n1) * 0.8);
     grass = mix(grass, litter, duff * 0.85);
     // generic paths from the mask (other trails / roads): soil or asphalt by the imagery tone
-    float pave = smoothstep(0.16, 0.06, sat) * smoothstep(0.05, 0.12, lum);
+    // (mask 1.0 = through roads and streets, always asphalt; lower values = trails and minor roads)
+    float pave = max(smoothstep(0.16, 0.06, sat) * smoothstep(0.05, 0.12, lum), smoothstep(0.90, 0.97, path));
     vec3 dirt = mix(vec3(0.24, 0.19, 0.135), alb, 0.5) * (0.75 + 0.45 * n1) * (0.85 + 0.3 * n3);
     float pv; float peb = pebbles(p, 14.0, 0.35, 0.22, fw, pv);
     dirt = mix(dirt, dirt * mix(1.3, 0.62, pv), peb * 0.6);

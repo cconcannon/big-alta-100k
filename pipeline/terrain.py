@@ -25,6 +25,7 @@ TDIR.mkdir(parents=True, exist_ok=True)
 SEA_LEVEL = 0.0   # visual water level; lidar is hydro-flattened below 0 so the shoreline matches it
 RELIEF_DISP = 0.6  # NAIP relief displacement (m east per m of height) measured on the Golden Gate Bridge
 
+PAVED_CLASSES = {"primary", "secondary", "tertiary", "residential", "living_street"}
 PATH_W = {"path": 1.4, "footway": 1.6, "bridleway": 1.6, "steps": 1.6, "cycleway": 2.5, "track": 3.5, "pedestrian": 3,
           "residential": 7, "service": 4.5, "unclassified": 6, "tertiary": 8, "secondary": 9, "primary": 11, "living_street": 5,
           "unknown": 4, "motorway": 20, "trunk": 16}
@@ -329,7 +330,10 @@ def path_coverage(x0, z0, x1, z1, n, cd, ss=2):
             continue
         g = to_world_geom(wkb.loads(s["geometry"]))
         xs, zs = np.array(g.coords).T
-        draw(xs, zs, PATH_W.get(s["class"], 3), 200 if s["class"] in trk.PATH_CLASSES else 255)
+        # mask value: 200 trails and fire roads, 228 minor roads (paved or not: the shader decides by the imagery
+        # tone), 255 through roads and streets, which are paved here whatever the imagery shows under trees
+        cls = s["class"]
+        draw(xs, zs, PATH_W.get(cls, 3), 200 if cls in trk.PATH_CLASSES else 255 if cls in PAVED_CLASSES else 228)
     if cd is not None:
         # course on top, joined into runs of equal surface so line joints are smooth
         S = cd["surf"]; i = 0
@@ -338,7 +342,7 @@ def path_coverage(x0, z0, x1, z1, n, cd, ss=2):
             while j + 1 < len(S) and S[j + 1] == S[i]:
                 j += 1
             sl = slice(max(0, i - 1), j + 2)
-            draw(cd["x"][sl][::2], cd["z"][sl][::2], trk.WIDTH.get(S[i], 1.3), 255)
+            draw(cd["x"][sl][::2], cd["z"][sl][::2], trk.WIDTH.get(S[i], 1.3), 255 if S[i] == "p" else 200)
             i = j + 1
     a = np.asarray(im, np.float32) / 255.0
     a = a.reshape(n, ss, n, ss).mean((1, 3))
