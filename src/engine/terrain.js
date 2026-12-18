@@ -486,25 +486,34 @@ function patchGeometry() {
   return g;
 }
 
+// Normal and colour textures live on the GPU only. Their storage is allocated once, empty, and pixel data is
+// copied in as blocks arrive; the arrays from the decoder are then dropped. (three.js would otherwise keep a
+// CPU copy of every layer for as long as the texture lives: about 300 MiB over the near, mid and far sets.)
+function gpuOnly(tex) { tex.source.dataReady = false; tex.needsUpdate = true; return tex; }
+/** copy w x w pixels into a gpuOnly texture: the whole of a 2D texture, or one layer of an array texture */
+function gpuPut(renderer, tex, data, w, layer = 0) {
+  renderer.copyTextureToTexture(new THREE.DataTexture(data, w, w, tex.format, tex.type), tex, null, new THREE.Vector3(0, 0, layer));
+}
+
 class LayerSet {
   constructor(n, hres, cres, kind) {
     this.n = n; this.hres = hres; this.cres = cres; this.kind = kind;
     this.H = new THREE.DataArrayTexture(new Float32Array(hres * hres * n), hres, hres, n);
     this.H.format = THREE.RedFormat; this.H.type = THREE.FloatType; this.H.minFilter = this.H.magFilter = THREE.NearestFilter; this.H.generateMipmaps = false;
-    this.N = new THREE.DataArrayTexture(new Uint8Array(hres * hres * 4 * n), hres, hres, n);
+    this.N = gpuOnly(new THREE.DataArrayTexture(null, hres, hres, n));
     this.N.minFilter = THREE.LinearMipmapLinearFilter; this.N.magFilter = THREE.LinearFilter; this.N.generateMipmaps = true;
-    this.C = new THREE.DataArrayTexture(new Uint8Array(cres * cres * 4 * n), cres, cres, n);
+    this.C = gpuOnly(new THREE.DataArrayTexture(null, cres, cres, n));
     this.C.minFilter = THREE.LinearMipmapLinearFilter; this.C.magFilter = THREE.LinearFilter; this.C.generateMipmaps = true; this.C.anisotropy = 4;
     for (const t of [this.H, this.N, this.C]) { t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true; }
     this.slots = Array.from({ length: n }, () => ({ name: null, state: 'empty', ix: 0, iz: 0, x0: 0, z0: 0, used: 0 }));
     this.info = Array.from({ length: n }, () => new THREE.Vector4(0, 0, 0, 0));
   }
-  put(slot, r) {
+  put(slot, r, renderer) {
     const s = this.slots[slot];
-    this.H.image.data.set(r.h, slot * this.hres * this.hres);
-    this.N.image.data.set(r.n, slot * this.hres * this.hres * 4);
-    this.C.image.data.set(r.c, slot * this.cres * this.cres * 4);
-    for (const t of [this.H, this.N, this.C]) { t.addLayerUpdate(slot); t.needsUpdate = true; }
+    // heights are also read on the CPU (Terrain.heightAt), so that texture keeps its array
+    this.H.image.data.set(r.h, slot * this.hres * this.hres); this.H.addLayerUpdate(slot); this.H.needsUpdate = true;
+    gpuPut(renderer, this.N, r.n, this.hres, slot); gpuPut(renderer, this.C, r.c, this.cres, slot);
+    s.albedo = r.ca || null; s.albedoW = r.caw || 0; // small copy of the imagery for albedoAt (near blocks)
     s.heights = this.H.image.data.subarray(slot * this.hres * this.hres, (slot + 1) * this.hres * this.hres);
   }
 }
@@ -597,8 +606,10 @@ export class Terrain {
     const r = await this._job({ kind: 'far', name: 'far', res: fm.size / (fm.hres - 1) });
     const mk = (data, w, fmt, type, filt) => { const t = new THREE.DataTexture(data, w, w, fmt, type); t.minFilter = filt; t.magFilter = filt === THREE.NearestFilter ? THREE.NearestFilter : THREE.LinearFilter; t.generateMipmaps = filt === THREE.LinearMipmapLinearFilter; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.needsUpdate = true; return t; };
     this.uniforms.tFarH.value = mk(r.h, r.hw, THREE.RedFormat, THREE.FloatType, THREE.NearestFilter);
-    this.uniforms.tFarN.value = mk(r.n, r.hw, THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearMipmapLinearFilter);
-    this.uniforms.tFarC.value = mk(r.c, r.cw, THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearMipmapLinearFilter);
+    for (const [key, data, w] of [['tFarN', r.n, r.hw], ['tFarC', r.c, r.cw]]) {
+      const t = this.uniforms[key].value = gpuOnly(mk(null, w, THREE.RGBAFormat, THREE.UnsignedByteType, THREE.LinearMipmapLinearFilter));
+      gpuPut(this.renderer, t, data, w);
+    }
     this.far.heights = r.h;
   }
 
@@ -635,7 +646,7 @@ export class Terrain {
       const res = size / (set.hres - 1);
       this._job({ kind, name: w.b.name, res }).then(r => {
         if (s.name !== w.b.name) return; // slot was reassigned
-        set.put(slot, r); s.state = 'ready'; this.stats.loads++;
+        set.put(slot, r, this.renderer); s.state = 'ready'; this.stats.loads++;
         this._updateInfo(set, size);
       }).catch(err => { console.warn('terrain load failed', w.b.name, err); s.state = 'empty'; s.name = null; });
     }
@@ -709,8 +720,9 @@ export class Terrain {
       const s = set.slots[i]; if (s.state !== 'ready') continue;
       const qx = x - s.x0, qz = z - s.z0;
       if (qx < 0 || qz < 0 || qx >= this.nearSize || qz >= this.nearSize) continue;
-      const n = set.cres, gx = Math.min(n - 1, Math.floor(qx / this.nearSize * n)), gz = Math.min(n - 1, Math.floor(qz / this.nearSize * n));
-      const o = ((i * n + gz) * n + gx) * 4, d = set.C.image.data;
+      const d = s.albedo, n = s.albedoW; if (!d) continue; // imagery averaged over ~4 m cells (decode.js thumbRGB)
+      const gx = Math.min(n - 1, Math.floor(qx / this.nearSize * n)), gz = Math.min(n - 1, Math.floor(qz / this.nearSize * n));
+      const o = (gz * n + gx) * 3;
       const a = [0, 1, 2].map(c => Math.pow(d[o + c] / 255, 2.2) * 0.8);
       // same soft knee as albedoKnee() in the shader (daylight form; groundRho is only used by day)
       const l = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2], e = Math.max(l - 0.12, 0), l2 = 0.12 + e / (1 + e / 0.22);

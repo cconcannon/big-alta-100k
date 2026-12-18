@@ -69,6 +69,17 @@ export function computeNormals(hd, w, h, res) {
   return out;
 }
 
+/** box-average the RGB of an RGBA image down by f each way: the small copy of the imagery kept on the CPU (Terrain.albedoAt) */
+export function thumbRGB(src, w, h, f) {
+  const w2 = Math.floor(w / f), h2 = Math.floor(h / f), out = new Uint8Array(w2 * h2 * 3), k = 1 / (f * f);
+  for (let y = 0; y < h2; y++) for (let x = 0; x < w2; x++) {
+    let r = 0, g = 0, b = 0;
+    for (let j = 0; j < f; j++) { let a = ((y * f + j) * w + x * f) * 4; for (let i = 0; i < f; i++, a += 4) { r += src[a]; g += src[a + 1]; b += src[a + 2]; } }
+    const o = (y * w2 + x) * 3; out[o] = r * k + 0.5; out[o + 1] = g * k + 0.5; out[o + 2] = b * k + 0.5;
+  }
+  return { data: out, w: w2 };
+}
+
 export async function loadBlock(job) {
   const { kind, base, name, enc, res, half } = job;
   const hb = await fetchBuf(`${base}/${name}.h.png`);
@@ -78,5 +89,7 @@ export async function loadBlock(job) {
   if (kind === 'near') mask = decodeMask(await fetchBuf(`${base}/${name}.m.png`)).data;
   let C = await decodeJpeg(await fetchBuf(`${base}/${name}.c.jpg`), mask);
   if (half) C = halveRGBA(C.data, C.w, C.h);
-  return { name, kind, h: H.data, hw: H.w, n: N, c: C.data, cw: C.w };
+  const out = { name, kind, h: H.data, hw: H.w, n: N, c: C.data, cw: C.w };
+  if (kind === 'near') { const t = thumbRGB(C.data, C.w, C.h, 4); out.ca = t.data; out.caw = t.w; }
+  return out;
 }

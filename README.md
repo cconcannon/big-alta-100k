@@ -185,6 +185,10 @@ surface map around the runner (surface code, lateral offset and along-track dist
 distance field; at stops the tread is drawn as one straight piece). Blocks are decoded in Web Workers into a fixed
 number of slots (8 near, 6 mid), nearest first to weighted focus points (the runner,
 points ahead along the course, 300 m behind, the camera); a slot whose block is no longer wanted is reused.
+Normal and colour textures are kept on the GPU only: their storage is allocated once and each block is copied into
+its layer as it arrives (`gpuPut` in `terrain.js`), then the decoded arrays are dropped. Heights stay on the CPU too,
+for `heightAt`, and each near block keeps a 512² average of its imagery for the ground-bounce estimate (`albedoAt`).
+Leaving three.js to hold a CPU copy of every layer cost about 280 MiB of page memory.
 
 **Trail** (`pipeline/track.py`). The GPS is resampled to 2 m nodes and map-matched (Viterbi) to Overture paths and
 roads within 30 m (never motorways, trunk roads or rail), with a GPS error of 3 m in the open and up to 9 m under
